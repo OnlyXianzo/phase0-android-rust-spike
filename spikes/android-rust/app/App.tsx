@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   Text,
   TextInput,
@@ -66,7 +67,7 @@ export default function App() {
     { id: '8_bad_key', name: '8. Wrong/missing key clean rejection', status: 'NOT-RUN', detail: '' },
   ]);
 
-  const logScrollRef = useRef<ScrollView | null>(null);
+  const logScrollRef = useRef<ScrollViewInstance | null>(null);
   const balanceRenderCountRef = useRef(0);
   const listRenderCountRef = useRef(0);
 
