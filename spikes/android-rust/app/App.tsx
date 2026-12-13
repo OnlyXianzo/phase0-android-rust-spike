@@ -117,7 +117,11 @@ export default function App() {
     FinancialCore.getRecentLogs()
       .then((initial) => {
         if (active && initial.length > 0) {
-          setLogs((prev) => [...initial.slice(-600), ...prev].slice(-600));
+          setLogs((prev) => {
+            const seen = new Set(prev);
+            const merged = [...initial.filter((l) => !seen.has(l)), ...prev];
+            return merged.slice(-600);
+          });
         }
       })
       .catch(() => {});
@@ -222,6 +226,7 @@ export default function App() {
       await refreshFromRust(corrId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      pushLog(formatJsLog('ERROR', corrId, 'handleSubmitTransaction', 'ERROR', `err=${msg}`));
       setStatusBanner(`Error: ${msg}`);
     }
   }, [amountInput, descInput, editingId, pushLog, refreshFromRust, traced]);

@@ -135,8 +135,8 @@ class KeystoreManager(private val context: Context) {
       )
     }
 
-    val keyFp = sha256Prefix(rawKey)
     val keyHex = toHex(rawKey)
+    val keyFp = sha256Prefix(keyHex.toByteArray(Charsets.UTF_8))
     return@synchronized try {
       logStep("passing redacted DB key to Rust key_len=${keyHex.length} key_fp=$keyFp")
       block(

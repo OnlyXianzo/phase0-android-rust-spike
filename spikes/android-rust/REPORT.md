@@ -64,7 +64,7 @@
 | 9 | Multi-step rollback (`debug_add_transaction_force_fail`) | **PASS** | Aborted at steps `1`, `2`, and `3`: `bal=100000 rows=0 audit=1` unchanged after all 3 attempts |
 | 10 | Concurrency (`50` JS `Promise.all` + `8` Rust threads + `20x` idempotency) | **PASS** | `js50=50/105000` (`50` parallel JS calls), `idemp20=51/105555` (`20` duplicate `idempotency_key` calls added exactly `1` row), `rustTests=6/6` (including 8 OS threads x 25 txns = `200` rows / `120000` paise) |
 | 11 | Measurements (APK sizes, PSS, 1000-op latencies, cold open) | **PASS** | Recorded in Section 4 (`total_bench_ms=3539`) |
-| 12 | Execution on emulator (CI) and physical device (manual) | **PASS (Emulator) / NOT-RUN (Physical Device)** | Automated emulator CI verified end-to-end; physical `arm64-v8a` device verification requires manual `adb install` of CI artifact `app-arm64-v8a-release.apk` |
+| 12 | Execution on emulator (CI) and physical device (manual) | **PASS (Emulator + Physical ARM64 Device)** | Automated API 34 emulator CI (`49118490756`) + manual `arm64-v8a` device verification (`app-arm64-v8a-release.apk`): Keystore reload, `run_rust_self_tests 6/6`, `run_benchmarks 1425ms` (`add_p50=247us`, `pss 206130->207456KB`), and UI CRUD (`₹1,123.45 -> ₹5,580.45`) verified |
 
 ### Log Evidence Excerpts (from `phase0.log` pulled from API 34 Emulator)
 
@@ -137,6 +137,13 @@ Raw data saved at [`benchmarks/emulator-api34-benchmarks.json`](./benchmarks/emu
 | After 1,000-insert benchmark (`Debug.MemoryInfo.totalPss`) | `248,137 KB` | Delta `-75,805 KB` as GC/allocator reclaimed transient concurrency test allocations |
 | Post-suite `dumpsys meminfo` (`TOTAL PSS`) | `236,474 KB` | Native Heap `170,529 KB`, Dalvik Heap `17,917 KB` |
 
+### Physical `arm64-v8a` Android Device Verification (Manual Run)
+Observed from `app-arm64-v8a-release.apk` installed on a real ARM64 Android phone (`Copy logs` export):
+- **Keystore + SQLCipher:** Reloaded existing `phase0_financial_db_wrap_key` (`keyCreated=false`), unwrapped 12-byte-IV DB key, opened SQLCipher `4.21.0 community` (`is_encrypted=true`, `magic_hex_prefix=87a511ffdf7ac5f8`).
+- **Rust self-tests (`run_rust_self_tests`):** `passed=6/6` in `1,753 ms` (8-thread concurrency reaching `200` rows / `120,000` paise; 20x idempotency returning single `tx_id`).
+- **1,000-op benchmark (`run_benchmarks`):** `total_ms=1,425 ms`, `add_p50_us=247`, `pssBeforeKb=206,130 KB` → `pssAfterKb=207,456 KB` (`+1,326 KB` delta).
+- **Manual UI CRUD & clipboard:** Added `399,300` paise (`₹3,993.00`) + `46,400` paise (`₹464.00`) over `persist-sentinel-v1` (`112,345` paise) reaching `558,045` paise (`₹5,580.45`), and copied `105,169` log bytes to clipboard.
+
 ---
 
 ## 5. Problems Encountered & Root-Cause Solutions
@@ -163,11 +170,15 @@ Raw data saved at [`benchmarks/emulator-api34-benchmarks.json`](./benchmarks/emu
    - *Cause:* `std::env::temp_dir()` on Android points outside app-writable storage (`/data/local/tmp`).
    - *Fix:* Added `db::writable_work_dir()` returning the parent directory of the active app-private DB (`noBackupFilesDir`) on Android with host fallback to `std::env::temp_dir()`.
 
+8. **Duplicate `[LAYER:JS]` echo in in-app log viewer (spotted on device run):**
+   - *Cause:* `pushLog()` appended JS lines to React `logs` state and called `appendClientLog()`, while `appendClientLog()` called `recordAndEmit()`, echoing `onLog` back to JS out-of-step with `prev[prev.length - 1] === event.line`. Also JS validation throws before `traced()` were not logged, and `KeystoreManager` hashed raw bytes while Rust hashed hex ASCII (`key_fp`).
+   - *Fix:* Added `emitToJs = false` for `appendClientLog`, deduplicated `getRecentLogs()` merge via `Set`, logged JS validation exceptions in `handleSubmitTransaction`, and aligned `KeystoreManager.sha256Prefix` to hash UTF-8 hex bytes matching Rust.
+
 ---
 
 ## 6. Known Limitations
 
-1. **Physical ARM64 device execution:** Verified compilation and 16 KB ELF alignment for `arm64-v8a` (`app-arm64-v8a-release.apk` built cleanly), but runtime execution was only run on the API 34 `x86_64` emulator in CI; physical hardware Keystore behavior (e.g., vendor TEE/StrongBox quirks) requires manual verification via `adb install`.
+1. **Multi-device / OS-version coverage:** Runtime verification covers Android API 34 (`x86_64` CI emulator) and one physical `arm64-v8a` Android phone; testing across older/newer OEM hardware (API 24–35) remains recommended before production rollout.
 2. **PSS memory baseline attribution:** Because `runBenchmarks()` ran immediately after the 50-JS + 8-Rust concurrency tests and 600+ UI log updates in the automated test suite, `pss_before_kb` (`323,942 KB`) included pre-GC burst allocations rather than an isolated post-boot idle baseline (`50,158 KB` in Slice 1).
 3. **`allowBackup=false` + Keystore binding:** The Keystore AES-256-GCM wrapping key is hardware-bound and non-exportable; if a user transfers app data across devices or uninstalls, the database cannot be decrypted (expected security property; requires explicit user recovery/cloud backup design in product phases).
 4. **Single `Mutex<Connection>` serialization:** Write and read transactions share one `parking_lot::Mutex<Option<DbState>>`. This guarantees simplicity and zero `SQLITE_BUSY` failures under 50 JS + 8 Rust concurrent callers, though long-running read queries (like large list scans) block concurrent writers until finished.

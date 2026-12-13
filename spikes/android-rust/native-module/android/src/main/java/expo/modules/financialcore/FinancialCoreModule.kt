@@ -83,7 +83,7 @@ class FinancialCoreModule : Module() {
     return "[$ts] [$level] [LAYER:$layer] [corr=$corrId] $target $event {$details}"
   }
 
-  private fun recordAndEmit(line: String) {
+  private fun recordAndEmit(line: String, emitToJs: Boolean = true) {
     when {
       line.contains("[ERROR]") -> Log.e(LOG_TAG, line)
       line.contains("[WARN]") -> Log.w(LOG_TAG, line)
@@ -97,7 +97,7 @@ class FinancialCoreModule : Module() {
       recentLogs.addLast(line)
       writeLogFileLocked(line)
     }
-    if (!eventExecutor.isShutdown) {
+    if (emitToJs && !eventExecutor.isShutdown) {
       eventExecutor.execute {
         try {
           sendEvent("onLog", mapOf("line" to line))
@@ -727,7 +727,7 @@ class FinancialCoreModule : Module() {
     }
 
     AsyncFunction("appendClientLog") { formattedLine: String ->
-      recordAndEmit(formattedLine)
+      recordAndEmit(formattedLine, emitToJs = false)
       return@AsyncFunction true
     }
 
