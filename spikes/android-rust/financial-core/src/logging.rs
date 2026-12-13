@@ -55,6 +55,7 @@ pub struct CorrScope {
     prev: String,
 }
 
+#[allow(dead_code)]
 impl CorrScope {
     pub fn enter(corr_id: impl Into<String>) -> Self {
         let prev = THREAD_CORR_ID.with(|cell| {
@@ -81,6 +82,7 @@ pub struct QuietBenchScope {
     prev: bool,
 }
 
+#[allow(dead_code)]
 impl QuietBenchScope {
     pub fn enter() -> Self {
         let prev = BENCHMARK_QUIET.with(|c| {
