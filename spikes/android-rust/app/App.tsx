@@ -11,6 +11,9 @@ type TestItem = {
   detail: string;
 };
 
+const SLICE2_HEX_KEY =
+  '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff';
+
 let corrCounter = 0;
 function nextCorrId(prefix: string): string {
   corrCounter += 1;
@@ -32,12 +35,40 @@ export default function App() {
   const [results, setResults] = useState<TestItem[]>([
     { id: 'ping', name: 'JS -> Kotlin -> UniFFI -> Rust ping', status: 'NOT-RUN', detail: '' },
     { id: 'version', name: 'Rust version + JNA libjnidispatch loaded', status: 'NOT-RUN', detail: '' },
+    { id: 'sqlcipher', name: 'SQLCipher DB encrypted header check', status: 'NOT-RUN', detail: '' },
+    { id: 'wrong_key', name: 'Wrong & missing key cleanly rejected', status: 'NOT-RUN', detail: '' },
+    { id: 'rust_logs', name: 'Rust LogSink callback interleaved in JS', status: 'NOT-RUN', detail: '' },
   ]);
   const [running, setRunning] = useState(false);
+  const [layerFilter, setLayerFilter] = useState<'ALL' | 'JS' | 'KT' | 'RUST'>('ALL');
 
   const pushLog = useCallback((line: string) => {
-    setLogs((prev) => [...prev.slice(-400), line]);
+    setLogs((prev) => [...prev.slice(-500), line]);
     FinancialCore.appendClientLog(line).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    FinancialCore.getRecentLogs()
+      .then((initial) => {
+        if (active && initial.length > 0) {
+          setLogs((prev) => [...initial.slice(-500), ...prev].slice(-500));
+        }
+      })
+      .catch(() => {});
+
+    const sub = FinancialCore.addListener('onLog', (event) => {
+      if (!active) return;
+      setLogs((prev) => {
+        if (prev[prev.length - 1] === event.line) return prev;
+        return [...prev.slice(-500), event.line];
+      });
+    });
+
+    return () => {
+      active = false;
+      sub.remove();
+    };
   }, []);
 
   const traced = useCallback(
@@ -59,55 +90,80 @@ export default function App() {
     [pushLog]
   );
 
-  const runSlice1Smoke = useCallback(async () => {
+  const runSlice2Checks = useCallback(async () => {
     if (running) return;
     setRunning(true);
-    const corrId = nextCorrId('smoke1');
-    pushLog(formatJsLog('INFO', corrId, 'runSlice1Smoke', 'STEP', 'starting slice 1 ping checks'));
+    const corrId = nextCorrId('slice2');
+    pushLog(formatJsLog('INFO', corrId, 'runSlice2Checks', 'STEP', 'starting slice 2 SQLCipher checks'));
 
     const items: TestItem[] = [];
     try {
       const pingRes = await traced(corrId, 'ping', 'msg="hello-phase0"', () =>
         FinancialCore.ping('hello-phase0', corrId)
       );
-      const pingOk = pingRes.reply === 'pong:hello-phase0:rust-ok';
       items.push({
         id: 'ping',
         name: 'JS -> Kotlin -> UniFFI -> Rust ping',
-        status: pingOk ? 'PASS' : 'FAIL',
+        status: pingRes.reply === 'pong:hello-phase0:rust-ok' ? 'PASS' : 'FAIL',
         detail: `reply=${pingRes.reply}`,
       });
 
       const versionStr = await traced(corrId, 'getCoreVersion', '', () =>
         FinancialCore.getCoreVersion(corrId)
       );
-      const jnaOk = Boolean(pingRes.jnaVersion) && pingRes.pointerSize > 0;
       items.push({
         id: 'version',
         name: 'Rust version + JNA libjnidispatch loaded',
-        status: jnaOk ? 'PASS' : 'FAIL',
-        detail: `${versionStr} jna=${pingRes.jnaVersion} ptr=${pingRes.pointerSize} abis=${pingRes.abiList}`,
+        status: pingRes.jnaVersion && pingRes.pointerSize > 0 ? 'PASS' : 'FAIL',
+        detail: `${versionStr} jna=${pingRes.jnaVersion}`,
+      });
+
+      await traced(corrId, 'openDbWithHex', 'key_len=64 (redacted)', () =>
+        FinancialCore.openDbWithHex(SLICE2_HEX_KEY, corrId)
+      );
+
+      const headerCheck = await traced(corrId, 'verifyDbEncrypted', '', () =>
+        FinancialCore.verifyDbEncrypted(corrId)
+      );
+      items.push({
+        id: 'sqlcipher',
+        name: 'SQLCipher DB encrypted header check',
+        status: headerCheck.isEncrypted && headerCheck.cipherVersion !== 'unknown' ? 'PASS' : 'FAIL',
+        detail: `encrypted=${headerCheck.isEncrypted} magic=${headerCheck.magicHexPrefix} cipher=${headerCheck.cipherVersion}`,
+      });
+
+      const keyRej = await traced(corrId, 'testWrongAndMissingKey', '', () =>
+        FinancialCore.testWrongAndMissingKey(SLICE2_HEX_KEY, corrId)
+      );
+      items.push({
+        id: 'wrong_key',
+        name: 'Wrong & missing key cleanly rejected',
+        status: keyRej.wrongRejected && keyRej.emptyRejected ? 'PASS' : 'FAIL',
+        detail: `wrong=${keyRej.wrongRejected} empty=${keyRej.emptyRejected}`,
+      });
+
+      const recent = await FinancialCore.getRecentLogs();
+      const hasRustLogs = recent.some((l) => l.includes('[LAYER:RUST]'));
+      items.push({
+        id: 'rust_logs',
+        name: 'Rust LogSink callback interleaved in JS',
+        status: hasRustLogs ? 'PASS' : 'FAIL',
+        detail: `recentCount=${recent.length} rustLogs=${recent.filter((l) => l.includes('[LAYER:RUST]')).length}`,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       items.push({
-        id: 'ping',
-        name: 'JS -> Kotlin -> UniFFI -> Rust ping',
+        id: 'fatal',
+        name: 'Slice 2 execution error',
         status: 'FAIL',
         detail: msg,
-      });
-      items.push({
-        id: 'version',
-        name: 'Rust version + JNA libjnidispatch loaded',
-        status: 'FAIL',
-        detail: 'aborted after ping failure',
       });
     }
 
     setResults(items);
     const passed = items.filter((i) => i.status === 'PASS').length;
     const failed = items.filter((i) => i.status === 'FAIL').length;
-    const payload = JSON.stringify({ slice: 1, passed, failed, items });
+    const payload = JSON.stringify({ slice: 2, passed, failed, items });
     console.log(`PHASE0_RESULT ${payload}`);
     await FinancialCore.emitMachineResult(payload).catch(() => {});
     setRunning(false);
@@ -130,7 +186,7 @@ export default function App() {
           )
         );
         if (cfg.autoRunTests) {
-          await runSlice1Smoke();
+          await runSlice2Checks();
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -140,20 +196,22 @@ export default function App() {
     return () => {
       mounted = false;
     };
-    // Run once on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const visibleLogs =
+    layerFilter === 'ALL' ? logs : logs.filter((l) => l.includes(`[LAYER:${layerFilter}]`));
 
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
-      <Text style={styles.title}>Phase 0 Spike — Slice 1 (Ping)</Text>
+      <Text style={styles.title}>Phase 0 Spike — Slice 2 (SQLCipher + LogSink)</Text>
       <Pressable
         style={[styles.btn, running && styles.btnDisabled]}
-        onPress={() => void runSlice1Smoke()}
+        onPress={() => void runSlice2Checks()}
         disabled={running}
       >
-        <Text style={styles.btnText}>{running ? 'Running...' : 'Run Slice 1 Ping'}</Text>
+        <Text style={styles.btnText}>{running ? 'Running...' : 'Run Slice 2 Checks'}</Text>
       </Pressable>
 
       <View style={styles.section}>
@@ -171,9 +229,22 @@ export default function App() {
         ))}
       </View>
 
-      <Text style={styles.sectionTitle}>Logs</Text>
+      <View style={styles.filterRow}>
+        {(['ALL', 'JS', 'KT', 'RUST'] as const).map((layer) => (
+          <Pressable
+            key={layer}
+            onPress={() => setLayerFilter(layer)}
+            style={[styles.filterBtn, layerFilter === layer && styles.filterBtnActive]}
+          >
+            <Text style={[styles.filterText, layerFilter === layer && styles.filterTextActive]}>
+              {layer}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+
       <ScrollView style={styles.logBox}>
-        {logs.map((line, idx) => (
+        {visibleLogs.map((line, idx) => (
           <Text key={idx} style={styles.logLine}>
             {line}
           </Text>
@@ -185,13 +256,13 @@ export default function App() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, paddingTop: 44, paddingHorizontal: 14, paddingBottom: 16, backgroundColor: '#f8fafc' },
-  title: { fontSize: 18, fontWeight: '700', marginBottom: 12, color: '#0f172a' },
-  btn: { backgroundColor: '#0f172a', paddingVertical: 10, paddingHorizontal: 14, borderRadius: 6, alignItems: 'center', marginBottom: 12 },
+  title: { fontSize: 18, fontWeight: '700', marginBottom: 10, color: '#0f172a' },
+  btn: { backgroundColor: '#0f172a', paddingVertical: 10, paddingHorizontal: 14, borderRadius: 6, alignItems: 'center', marginBottom: 10 },
   btnDisabled: { opacity: 0.6 },
   btnText: { color: '#ffffff', fontWeight: '600' },
-  section: { marginBottom: 12, backgroundColor: '#ffffff', padding: 10, borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0' },
+  section: { marginBottom: 10, backgroundColor: '#ffffff', padding: 10, borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0' },
   sectionTitle: { fontSize: 14, fontWeight: '700', marginBottom: 6, color: '#1e293b' },
-  row: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 6 },
+  row: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 5 },
   badge: { fontSize: 11, fontWeight: '700', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, marginRight: 8, overflow: 'hidden' },
   pass: { backgroundColor: '#dcfce7', color: '#166534' },
   fail: { backgroundColor: '#fee2e2', color: '#991b1b' },
@@ -199,6 +270,11 @@ const styles = StyleSheet.create({
   rowBody: { flex: 1 },
   rowName: { fontSize: 13, fontWeight: '600', color: '#0f172a' },
   rowDetail: { fontSize: 11, color: '#475569' },
+  filterRow: { flexDirection: 'row', gap: 6, marginBottom: 6 },
+  filterBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 4, backgroundColor: '#e2e8f0' },
+  filterBtnActive: { backgroundColor: '#0f172a' },
+  filterText: { fontSize: 11, fontWeight: '700', color: '#334155' },
+  filterTextActive: { color: '#ffffff' },
   logBox: { flex: 1, backgroundColor: '#0f172a', borderRadius: 6, padding: 8 },
   logLine: { color: '#e2e8f0', fontFamily: 'monospace', fontSize: 10, marginBottom: 3 },
 });
