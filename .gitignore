@@ -1,0 +1,33 @@
+# Dependencies & OS
+node_modules/
+.DS_Store
+*.log
+
+# Expo / React Native generated outputs
+spikes/android-rust/app/.expo/
+spikes/android-rust/app/dist/
+spikes/android-rust/app/android/
+spikes/android-rust/app/ios/
+spikes/android-rust/native-module/android/build/
+spikes/android-rust/native-module/android/.gradle/
+
+# Generated native libraries & UniFFI bindings (produced by scripts/ and CI)
+*.so
+spikes/android-rust/native-module/android/src/main/java/uniffi/
+
+# Rust build outputs
+target/
+spikes/android-rust/financial-core/target/
+
+# CI downloads & temporary artifacts
+ci-artifacts/
+dist/
+*.apk
+*.aab
+
+# Never commit env/secrets/release keystores
+.env
+.env.*
+*.jks
+*.keystore
+!**/debug.keystore
