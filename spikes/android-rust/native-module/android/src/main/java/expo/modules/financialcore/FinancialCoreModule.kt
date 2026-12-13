@@ -11,12 +11,16 @@ import com.sun.jna.Native
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import uniffi.financial_core.BenchResult
 import uniffi.financial_core.FinancialException
 import uniffi.financial_core.LogSink
+import uniffi.financial_core.TestResult
 import uniffi.financial_core.Transaction
 import uniffi.financial_core.addTransaction as rustAddTransaction
 import uniffi.financial_core.closeDb as rustCloseDb
+import uniffi.financial_core.debugAddTransactionForceFail as rustDebugAddTransactionForceFail
 import uniffi.financial_core.deleteTransaction as rustDeleteTransaction
+import uniffi.financial_core.getAuditCount as rustGetAuditCount
 import uniffi.financial_core.getBalance as rustGetBalance
 import uniffi.financial_core.getCoreVersion as rustGetCoreVersion
 import uniffi.financial_core.initLogging as rustInitLogging
@@ -24,6 +28,8 @@ import uniffi.financial_core.listTransactions as rustListTransactions
 import uniffi.financial_core.openDb as rustOpenDb
 import uniffi.financial_core.ping as rustPing
 import uniffi.financial_core.resetAll as rustResetAll
+import uniffi.financial_core.runBenchmarks as rustRunBenchmarks
+import uniffi.financial_core.runRustSelfTests as rustRunSelfTests
 import uniffi.financial_core.setCorrelationId as rustSetCorrelationId
 import uniffi.financial_core.updateTransaction as rustUpdateTransaction
 import uniffi.financial_core.verifyDbFileEncrypted as rustVerifyDbEncrypted
@@ -432,6 +438,146 @@ class FinancialCoreModule : Module() {
         val durUs = (System.nanoTime() - startNs) / 1000L
         logKt("ERROR", corrId, "resetAll", "ERROR", "rustError=${e.message} duration_us=$durUs")
         throw CodedException("ERR_RUST", e.message ?: "resetAll failed", e)
+      }
+    }
+
+    AsyncFunction("getAuditCount") { corrId: String ->
+      val startNs = System.nanoTime()
+      logKt("DEBUG", corrId, "getAuditCount", "ENTER", "thread=${Thread.currentThread().name}")
+      try {
+        val cnt = withCorrId(corrId) { rustGetAuditCount() }
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("DEBUG", corrId, "getAuditCount", "EXIT", "count=$cnt duration_us=$durUs")
+        return@AsyncFunction cnt.toInt()
+      } catch (e: FinancialException) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "getAuditCount", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "getAuditCount failed", e)
+      }
+    }
+
+    AsyncFunction("debugAddTransactionForceFail") { amountPaiseStr: String, description: String, failAfterStep: Int, corrId: String ->
+      val startNs = System.nanoTime()
+      val amountPaise = parsePaise(amountPaiseStr)
+      logKt(
+        "DEBUG",
+        corrId,
+        "debugAddTransactionForceFail",
+        "ENTER",
+        "amountPaise=$amountPaise failAfterStep=$failAfterStep"
+      )
+      var rolledBack = false
+      var errorMessage = ""
+      try {
+        withCorrId(corrId) {
+          rustDebugAddTransactionForceFail(amountPaise, description, failAfterStep.toUInt())
+        }
+      } catch (e: FinancialException.SimulatedFailure) {
+        rolledBack = true
+        errorMessage = e.message ?: "SimulatedFailure"
+      } catch (e: FinancialException) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "debugAddTransactionForceFail", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "debugAddTransactionForceFail failed", e)
+      }
+      val durUs = (System.nanoTime() - startNs) / 1000L
+      logKt(
+        "DEBUG",
+        corrId,
+        "debugAddTransactionForceFail",
+        "EXIT",
+        "rolledBack=$rolledBack step=$failAfterStep duration_us=$durUs"
+      )
+      return@AsyncFunction mapOf(
+        "rolledBack" to rolledBack,
+        "errorMessage" to errorMessage
+      )
+    }
+
+    AsyncFunction("runRustSelfTests") { corrId: String ->
+      val startNs = System.nanoTime()
+      logKt("DEBUG", corrId, "runRustSelfTests", "ENTER", "thread=${Thread.currentThread().name}")
+      try {
+        val items: List<TestResult> = withCorrId(corrId) { rustRunSelfTests() }
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        val passedCount = items.count { it.passed }
+        logKt(
+          "INFO",
+          corrId,
+          "runRustSelfTests",
+          "EXIT",
+          "passed=$passedCount/${items.size} duration_us=$durUs"
+        )
+        return@AsyncFunction items.map { item ->
+          mapOf(
+            "id" to item.id,
+            "name" to item.name,
+            "passed" to item.passed,
+            "detail" to item.detail
+          )
+        }
+      } catch (e: FinancialException) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "runRustSelfTests", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "runRustSelfTests failed", e)
+      }
+    }
+
+    AsyncFunction("runBenchmarks") { corrId: String ->
+      val startNs = System.nanoTime()
+      logKt("INFO", corrId, "runBenchmarks", "ENTER", "thread=${Thread.currentThread().name}")
+      try {
+        val memBefore = Debug.MemoryInfo()
+        Debug.getMemoryInfo(memBefore)
+        val pssBeforeKb = memBefore.totalPss
+
+        val bench: BenchResult = withCorrId(corrId) { rustRunBenchmarks() }
+
+        val memAfter = Debug.MemoryInfo()
+        Debug.getMemoryInfo(memAfter)
+        val pssAfterKb = memAfter.totalPss
+        val pssDeltaKb = pssAfterKb - pssBeforeKb
+
+        val enrichedJson = bench.jsonSummary.dropLast(1) +
+          ",\"pss_before_kb\":$pssBeforeKb,\"pss_after_kb\":$pssAfterKb,\"pss_delta_kb\":$pssDeltaKb}"
+        val benchLine = "PHASE0_BENCHMARK_RESULT $enrichedJson"
+        Log.i(LOG_TAG, benchLine)
+        synchronized(logLock) {
+          writeLogFileLocked(benchLine)
+        }
+
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt(
+          "INFO",
+          corrId,
+          "runBenchmarks",
+          "EXIT",
+          "ops=${bench.opsCount} add_p50_us=${bench.addP50Us} pssBeforeKb=$pssBeforeKb pssAfterKb=$pssAfterKb duration_us=$durUs"
+        )
+        return@AsyncFunction mapOf(
+          "opsCount" to bench.opsCount.toInt(),
+          "coldOpenSqlcipherUs" to bench.coldOpenSqlcipherUs.toLong(),
+          "coldOpenSqlitePlainUs" to bench.coldOpenSqlitePlainUs.toLong(),
+          "sqlcipherOpenOverheadUs" to bench.sqlcipherOpenOverheadUs,
+          "addP50Us" to bench.addP50Us.toLong(),
+          "addP95Us" to bench.addP95Us.toLong(),
+          "addP99Us" to bench.addP99Us.toLong(),
+          "listP50Us" to bench.listP50Us.toLong(),
+          "listP95Us" to bench.listP95Us.toLong(),
+          "listP99Us" to bench.listP99Us.toLong(),
+          "balanceP50Us" to bench.balanceP50Us.toLong(),
+          "balanceP95Us" to bench.balanceP95Us.toLong(),
+          "balanceP99Us" to bench.balanceP99Us.toLong(),
+          "totalBenchMs" to bench.totalBenchMs.toLong(),
+          "pssBeforeKb" to pssBeforeKb,
+          "pssAfterKb" to pssAfterKb,
+          "pssDeltaKb" to pssDeltaKb,
+          "jsonSummary" to enrichedJson
+        )
+      } catch (e: FinancialException) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "runBenchmarks", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "runBenchmarks failed", e)
       }
     }
 

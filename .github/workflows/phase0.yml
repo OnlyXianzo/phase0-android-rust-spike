@@ -280,7 +280,7 @@ jobs:
             npx tsc --noEmit -p ../native-module/tsconfig.json
           ) 2>&1 | tee logs/js-install-tsc.log
 
-      - name: Expo prebuild and Gradle assembleRelease
+      - name: Expo prebuild and Gradle assembleRelease (universal + per-ABI)
         run: |
           set -euo pipefail
           mkdir -p logs apk-out
@@ -290,19 +290,31 @@ jobs:
             cd android
             chmod +x gradlew
             ./gradlew assembleRelease --no-daemon --stacktrace
-          ) 2>&1 | tee logs/apk-build.log
-          cp spikes/android-rust/app/android/app/build/outputs/apk/release/app-release.apk apk-out/app-release.apk
-          cp spikes/android-rust/app/package-lock.json logs/package-lock.json || true
-          ls -lh apk-out/app-release.apk | tee -a logs/apk-build.log
-          stat -c "universal_bytes=%s" apk-out/app-release.apk | tee apk-out/apk-sizes.txt
+            cp app/build/outputs/apk/release/app-release.apk "${GITHUB_WORKSPACE}/apk-out/app-release.apk"
 
-      - name: Upload Release APK
+            ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk "${GITHUB_WORKSPACE}/apk-out/app-arm64-v8a-release.apk"
+
+            ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk "${GITHUB_WORKSPACE}/apk-out/app-x86_64-release.apk"
+          ) 2>&1 | tee logs/apk-build.log
+          cp spikes/android-rust/app/package-lock.json logs/package-lock.json || true
+          ls -lh apk-out/*.apk | tee -a logs/apk-build.log
+          {
+            stat -c "universal_bytes=%s" apk-out/app-release.apk
+            stat -c "arm64_v8a_bytes=%s" apk-out/app-arm64-v8a-release.apk
+            stat -c "x86_64_bytes=%s" apk-out/app-x86_64-release.apk
+          } | tee apk-out/apk-sizes.txt
+
+      - name: Upload Release APKs
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: app-release-apk
           path: |
             apk-out/app-release.apk
+            apk-out/app-arm64-v8a-release.apk
+            apk-out/app-x86_64-release.apk
             apk-out/apk-sizes.txt
           if-no-files-found: error
 

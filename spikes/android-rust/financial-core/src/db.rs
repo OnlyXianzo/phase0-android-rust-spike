@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
@@ -17,8 +17,43 @@ pub const OPENING_BALANCE_PAISE: i64 = 100_000;
 
 pub struct DbState {
     pub conn: Connection,
-    #[allow(dead_code)]
     pub path: String,
+}
+
+/// Returns the writable parent directory of the active DB (app-private on Android),
+/// falling back to `std::env::temp_dir()` on host when no DB is open.
+pub fn writable_work_dir() -> PathBuf {
+    let guard = DB_STATE.lock();
+    if let Some(state) = guard.as_ref()
+        && let Some(parent) = Path::new(&state.path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        return parent.to_path_buf();
+    }
+    std::env::temp_dir()
+}
+
+pub fn cleanup_db_files(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+}
+
+/// Opens a standalone encrypted SQLCipher connection (used by self-tests & benchmarks).
+pub fn open_standalone_sqlcipher(path: &str, key_hex: &str) -> Result<Connection, FinancialError> {
+    validate_raw_hex_key(key_hex)?;
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_millis(5_000))?;
+    let pragma_key_sql = Zeroizing::new(format!("PRAGMA key = \"x'{key_hex}'\";"));
+    conn.execute_batch(&pragma_key_sql)?;
+    let _count: i64 = conn.query_row("SELECT count(*) FROM sqlite_master;", [], |r| r.get(0))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;\
+         PRAGMA synchronous = NORMAL;\
+         PRAGMA foreign_keys = ON;",
+    )?;
+    init_schema(&conn)?;
+    Ok(conn)
 }
 
 static DB_STATE: Lazy<Mutex<Option<DbState>>> = Lazy::new(|| Mutex::new(None));

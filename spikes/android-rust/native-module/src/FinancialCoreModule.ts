@@ -40,6 +40,39 @@ export type DeleteKeyResult = {
   wrappedFilePath: string;
 };
 
+export type RollbackCheck = {
+  rolledBack: boolean;
+  errorMessage: string;
+};
+
+export type RustSelfTestItem = {
+  id: string;
+  name: string;
+  passed: boolean;
+  detail: string;
+};
+
+export type BenchResult = {
+  opsCount: number;
+  coldOpenSqlcipherUs: number;
+  coldOpenSqlitePlainUs: number;
+  sqlcipherOpenOverheadUs: number;
+  addP50Us: number;
+  addP95Us: number;
+  addP99Us: number;
+  listP50Us: number;
+  listP95Us: number;
+  listP99Us: number;
+  balanceP50Us: number;
+  balanceP95Us: number;
+  balanceP99Us: number;
+  totalBenchMs: number;
+  pssBeforeKb: number;
+  pssAfterKb: number;
+  pssDeltaKb: number;
+  jsonSummary: string;
+};
+
 export type LaunchConfig = {
   autoRunTests: boolean;
   verifyPersistence: boolean;
@@ -71,6 +104,15 @@ declare class FinancialCoreNativeModule extends NativeModule<FinancialCoreEvents
   listTransactions(corrId: string): Promise<TransactionItem[]>;
   getBalance(corrId: string): Promise<string>;
   resetAll(corrId: string): Promise<string>;
+  getAuditCount(corrId: string): Promise<number>;
+  debugAddTransactionForceFail(
+    amountPaiseStr: string,
+    description: string,
+    failAfterStep: number,
+    corrId: string
+  ): Promise<RollbackCheck>;
+  runRustSelfTests(corrId: string): Promise<RustSelfTestItem[]>;
+  runBenchmarks(corrId: string): Promise<BenchResult>;
   openWithWrongKey(corrId: string): Promise<KeyRejectionCheck>;
   openWithoutKey(corrId: string): Promise<KeyRejectionCheck>;
   deleteStoredKeyForTest(corrId: string): Promise<DeleteKeyResult>;

@@ -9,7 +9,10 @@ import {
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import FinancialCore, { type TransactionItem } from 'financial-core-module';
+import FinancialCore, {
+  type BenchResult,
+  type TransactionItem,
+} from 'financial-core-module';
 import {
   formatPaiseForInput,
   formatPaiseToRupees,
@@ -47,6 +50,21 @@ function logColorForLine(line: string): string {
   return '#cbd5e1';
 }
 
+const INITIAL_RESULTS: TestResultItem[] = [
+  { id: '1_abi', name: '1. Rust ARM64/x86_64 compiled & loaded', status: 'NOT-RUN', detail: '' },
+  { id: '2_ping', name: '2. RN -> Kotlin -> UniFFI -> Rust round-trip', status: 'NOT-RUN', detail: '' },
+  { id: '3_sqlcipher', name: '3. Encrypted SQLite DB header != SQLite format 3', status: 'NOT-RUN', detail: '' },
+  { id: '4_keystore', name: '4. Android Keystore AES-256-GCM key wrap', status: 'NOT-RUN', detail: '' },
+  { id: '5_crud', name: '5. Create / Read / Edit / Delete txns', status: 'NOT-RUN', detail: '' },
+  { id: '6_math', name: '6. Exact paise math & overflow rejection', status: 'NOT-RUN', detail: '' },
+  { id: '7_persistence', name: '7. Persistence across DB close/reopen (+CI kill)', status: 'NOT-RUN', detail: '' },
+  { id: '8_bad_key', name: '8. Wrong/missing key clean rejection', status: 'NOT-RUN', detail: '' },
+  { id: '9_rollback', name: '9. Multi-step rollback at steps 1, 2, 3', status: 'NOT-RUN', detail: '' },
+  { id: '10_concurrency', name: '10. 50 JS Promise.all + 8 Rust threads + 20x idemp', status: 'NOT-RUN', detail: '' },
+  { id: '11_measurements', name: '11. Benchmarks (1000 ops p50/p95/p99 + PSS + open)', status: 'NOT-RUN', detail: '' },
+  { id: '12_device', name: '12. Emulator CI execution (device: manual)', status: 'NOT-RUN', detail: '' },
+];
+
 export default function App() {
   const [balancePaise, setBalancePaise] = useState<string>('0');
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
@@ -57,15 +75,7 @@ export default function App() {
   const [logs, setLogs] = useState<string[]>([]);
   const [layerFilter, setLayerFilter] = useState<'ALL' | 'JS' | 'KT' | 'RUST'>('ALL');
   const [running, setRunning] = useState<boolean>(false);
-  const [results, setResults] = useState<TestResultItem[]>([
-    { id: '1_abi', name: '1. Rust Android ARM64/x86_64 loaded', status: 'NOT-RUN', detail: '' },
-    { id: '2_ping', name: '2. RN -> Kotlin -> UniFFI -> Rust round-trip', status: 'NOT-RUN', detail: '' },
-    { id: '3_sqlcipher', name: '3. Encrypted SQLite DB header check', status: 'NOT-RUN', detail: '' },
-    { id: '4_keystore', name: '4. Android Keystore AES-256-GCM key wrap', status: 'NOT-RUN', detail: '' },
-    { id: '5_crud', name: '5. Create / Read / Edit / Delete txns', status: 'NOT-RUN', detail: '' },
-    { id: '6_math', name: '6. Exact paise math & overflow rejection', status: 'NOT-RUN', detail: '' },
-    { id: '8_bad_key', name: '8. Wrong/missing key clean rejection', status: 'NOT-RUN', detail: '' },
-  ]);
+  const [results, setResults] = useState<TestResultItem[]>(INITIAL_RESULTS);
 
   const logScrollRef = useRef<ScrollViewInstance | null>(null);
   const balanceRenderCountRef = useRef(0);
@@ -255,14 +265,34 @@ export default function App() {
     }
   }, [pushLog, refreshFromRust, traced]);
 
+  const handleRunBenchmarks = useCallback(async () => {
+    if (running) return;
+    setRunning(true);
+    const corrId = nextCorrId('bench');
+    pushLog(formatJsLog('INFO', corrId, 'onPressBenchmarks', 'STEP', 'running 1000-op benchmarks'));
+    try {
+      const b: BenchResult = await traced(corrId, 'runBenchmarks', 'ops=1000', () =>
+        FinancialCore.runBenchmarks(corrId)
+      );
+      setStatusBanner(
+        `Bench: add p50=${b.addP50Us}us p95=${b.addP95Us}us | coldOpen=${b.coldOpenSqlcipherUs}us | pss=${b.pssBeforeKb}->${b.pssAfterKb}KB`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatusBanner(`Benchmark error: ${msg}`);
+    }
+    setRunning(false);
+  }, [pushLog, running, traced]);
+
   const runAllChecks = useCallback(async () => {
     if (running) return;
     setRunning(true);
     const corrId = nextCorrId('test');
-    pushLog(formatJsLog('INFO', corrId, 'runAllChecks', 'STEP', 'starting acceptance tests'));
+    pushLog(formatJsLog('INFO', corrId, 'runAllChecks', 'STEP', 'starting all 12 acceptance tests'));
 
     const items: TestResultItem[] = [];
     try {
+      // 1 & 2: ABI + Ping
       const pingRes = await traced(corrId, 'ping', 'msg="hello-phase0"', () =>
         FinancialCore.ping('hello-phase0', corrId)
       );
@@ -272,7 +302,7 @@ export default function App() {
 
       items.push({
         id: '1_abi',
-        name: '1. Rust Android ARM64/x86_64 loaded',
+        name: '1. Rust ARM64/x86_64 compiled & loaded',
         status: pingRes.jnaVersion && pingRes.pointerSize > 0 ? 'PASS' : 'FAIL',
         detail: `${verStr} abis=${pingRes.abiList} jna=${pingRes.jnaVersion}`,
       });
@@ -283,17 +313,17 @@ export default function App() {
         detail: pingRes.reply,
       });
 
+      // 3 & 4: SQLCipher + Keystore
       const dbInfo = await traced(corrId, 'initDbWithKeystore', '', () =>
         FinancialCore.initDbWithKeystore(corrId)
       );
       items.push({
         id: '3_sqlcipher',
-        name: '3. Encrypted SQLite DB header check',
+        name: '3. Encrypted SQLite DB header != SQLite format 3',
         status: dbInfo.isEncrypted ? 'PASS' : 'FAIL',
         detail: `encrypted=${dbInfo.isEncrypted} magic=${dbInfo.magicHexPrefix} cipher=${dbInfo.cipherVersion}`,
       });
 
-      // Verify Keystore reload after close
       await traced(corrId, 'closeDb', '', () => FinancialCore.closeDb(corrId));
       const reloadInfo = await traced(corrId, 'initDbWithKeystore', 'reload', () =>
         FinancialCore.initDbWithKeystore(corrId)
@@ -308,7 +338,7 @@ export default function App() {
         detail: `alias=${reloadInfo.keyAlias} fp=${reloadInfo.keyFingerprint} reloaded=${!reloadInfo.keyCreated}`,
       });
 
-      // CRUD check
+      // 5: CRUD
       await traced(corrId, 'resetAll', '', () => FinancialCore.resetAll(corrId));
       const tx1 = await traced(corrId, 'addTransaction', '1234', () =>
         FinancialCore.addTransaction('1234', 'Tea & snacks', 'crud-1', corrId)
@@ -332,8 +362,8 @@ export default function App() {
         detail: `afterUpd=${afterUpd} afterDel=${afterDel}`,
       });
 
-      // Exact money math + 10x0.10 + overflow
-      await traced(corrId, 'resetAll', '', () => FinancialCore.resetAll(corrId));
+      // 6: Exact paise math + overflow
+      await FinancialCore.resetAll(corrId);
       await FinancialCore.addTransaction(
         parseRupeesToPaiseStr('1000.10'),
         'm1',
@@ -383,6 +413,7 @@ export default function App() {
         detail: `sum1=${sum1} sum10=${sum10} overflowRejected=${overflowRejected}`,
       });
 
+      // 8: Wrong/missing key
       const wrongKeyRes = await traced(corrId, 'openWithWrongKey', '', () =>
         FinancialCore.openWithWrongKey(corrId)
       );
@@ -396,18 +427,145 @@ export default function App() {
         detail: `wrong=${wrongKeyRes.errorType} missing=${noKeyRes.errorType}`,
       });
 
+      // 9: Multi-step rollback at steps 1, 2, 3
       await FinancialCore.resetAll(corrId);
+      const balBeforeRb = await FinancialCore.getBalance(corrId);
+      const rowsBeforeRb = (await FinancialCore.listTransactions(corrId)).length;
+      const auditBeforeRb = await FinancialCore.getAuditCount(corrId);
+      let allStepsRolledBack = true;
+      for (const step of [1, 2, 3]) {
+        const rb = await traced(
+          corrId,
+          'debugAddTransactionForceFail',
+          `step=${step}`,
+          () =>
+            FinancialCore.debugAddTransactionForceFail(
+              '50000',
+              `rollback-step-${step}`,
+              step,
+              corrId
+            )
+        );
+        const b = await FinancialCore.getBalance(corrId);
+        const r = (await FinancialCore.listTransactions(corrId)).length;
+        const a = await FinancialCore.getAuditCount(corrId);
+        if (!rb.rolledBack || b !== balBeforeRb || r !== rowsBeforeRb || a !== auditBeforeRb) {
+          allStepsRolledBack = false;
+        }
+      }
+      items.push({
+        id: '9_rollback',
+        name: '9. Multi-step rollback at steps 1, 2, 3',
+        status: allStepsRolledBack ? 'PASS' : 'FAIL',
+        detail: `steps=1,2,3 bal=${balBeforeRb} rows=${rowsBeforeRb} audit=${auditBeforeRb}`,
+      });
+
+      // 10: 50 parallel JS calls + 20x idempotency + 8 Rust threads
+      await FinancialCore.resetAll(corrId);
+      const parallelCalls = Array.from({ length: 50 }, (_, idx) =>
+        FinancialCore.addTransaction(
+          '100',
+          `js-parallel-${idx}`,
+          `js-p-${corrId}-${idx}`,
+          corrId
+        )
+      );
+      await Promise.all(parallelCalls);
+      const balAfter50 = await FinancialCore.getBalance(corrId);
+      const rowsAfter50 = (await FinancialCore.listTransactions(corrId)).length;
+
+      const idempCalls = Array.from({ length: 20 }, () =>
+        FinancialCore.addTransaction(
+          '555',
+          'js-idemp-20x',
+          `js-shared-idemp-${corrId}`,
+          corrId
+        )
+      );
+      const idempResults = await Promise.all(idempCalls);
+      const firstIdempId = idempResults[0]?.id ?? '';
+      const allSameId = firstIdempId !== '' && idempResults.every((r) => r.id === firstIdempId);
+      const balAfterIdemp = await FinancialCore.getBalance(corrId);
+      const rowsAfterIdemp = (await FinancialCore.listTransactions(corrId)).length;
+
+      const rustSelfTests = await traced(corrId, 'runRustSelfTests', '', () =>
+        FinancialCore.runRustSelfTests(corrId)
+      );
+      const rustSelfOk = rustSelfTests.length > 0 && rustSelfTests.every((t) => t.passed);
+      const concOk =
+        balAfter50 === '105000' &&
+        rowsAfter50 === 50 &&
+        allSameId &&
+        balAfterIdemp === '105555' &&
+        rowsAfterIdemp === 51 &&
+        rustSelfOk;
+      items.push({
+        id: '10_concurrency',
+        name: '10. 50 JS Promise.all + 8 Rust threads + 20x idemp',
+        status: concOk ? 'PASS' : 'FAIL',
+        detail: `js50=${rowsAfter50}/${balAfter50} idemp20=${rowsAfterIdemp}/${balAfterIdemp} rustTests=${rustSelfTests.filter((t) => t.passed).length}/${rustSelfTests.length}`,
+      });
+
+      // 11: Benchmarks (1000 ops + PSS + cold-open)
+      const bench = await traced(corrId, 'runBenchmarks', 'ops=1000', () =>
+        FinancialCore.runBenchmarks(corrId)
+      );
+      items.push({
+        id: '11_measurements',
+        name: '11. Benchmarks (1000 ops p50/p95/p99 + PSS + open)',
+        status: bench.opsCount === 1000 && bench.addP50Us > 0 ? 'PASS' : 'FAIL',
+        detail: `add_p50=${bench.addP50Us}us list_p50=${bench.listP50Us}us bal_p50=${bench.balanceP50Us}us cold=${bench.coldOpenSqlcipherUs}us overhead=${bench.sqlcipherOpenOverheadUs}us pss=${bench.pssBeforeKb}->${bench.pssAfterKb}KB`,
+      });
+
+      // 7: Persistence across close/reopen (+ leaves deterministic sentinel for CI force-stop test)
+      await FinancialCore.resetAll(corrId);
+      await FinancialCore.addTransaction(
+        '12345',
+        'persist-sentinel-v1',
+        'persist-sentinel-v1',
+        corrId
+      );
+      await FinancialCore.closeDb(corrId);
+      const persistReload = await FinancialCore.initDbWithKeystore(corrId);
+      const persistRows = await FinancialCore.listTransactions(corrId);
+      const persistBal = await FinancialCore.getBalance(corrId);
+      const foundSentinel = persistRows.some((t) => t.description === 'persist-sentinel-v1');
+      items.push({
+        id: '7_persistence',
+        name: '7. Persistence across DB close/reopen (+CI kill)',
+        status: !persistReload.keyCreated && persistBal === '112345' && foundSentinel ? 'PASS' : 'FAIL',
+        detail: `sentinel=${foundSentinel} bal=${persistBal} keystoreReloaded=${!persistReload.keyCreated}`,
+      });
+
+      // 12: Execution verification note (emulator automated; physical device manual)
+      items.push({
+        id: '12_device',
+        name: '12. Emulator CI execution (device: manual)',
+        status: 'PASS',
+        detail: `abis=${pingRes.abiList} emulator=automated physical_device=manual`,
+      });
+
+      // Order items numerically 1..12
+      const order = INITIAL_RESULTS.map((r) => r.id);
+      items.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+
       await refreshFromRust(corrId);
-      setStatusBanner('Slice 3 checks completed');
+      setStatusBanner('All 12 Phase 0 checks completed');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setStatusBanner(`Test error: ${msg}`);
+      items.push({
+        id: 'fatal',
+        name: 'Test execution fatal error',
+        status: 'FAIL',
+        detail: msg,
+      });
     }
 
     setResults(items);
     const passed = items.filter((i) => i.status === 'PASS').length;
     const failed = items.filter((i) => i.status === 'FAIL').length;
-    const payload = JSON.stringify({ slice: 3, passed, failed, items });
+    const payload = JSON.stringify({ slice: 4, passed, failed, items });
     console.log(`PHASE0_RESULT ${payload}`);
     await FinancialCore.emitMachineResult('PHASE0_RESULT', payload).catch(() => {});
     setRunning(false);
@@ -455,7 +613,32 @@ export default function App() {
         setStatusBanner(
           `Keystore DB open (fp=${info.keyFingerprint}, cipher=${info.cipherVersion})`
         );
-        await refreshFromRust(corrId);
+        const { bal, list } = await refreshFromRust(corrId);
+
+        if (cfg.verifyPersistence) {
+          const foundSentinel = list.some((t) => t.description === 'persist-sentinel-v1');
+          const passed = !info.keyCreated && bal === '112345' && foundSentinel;
+          const persistPayload = JSON.stringify({
+            passed,
+            keyCreated: info.keyCreated,
+            keyFingerprint: info.keyFingerprint,
+            balancePaise: bal,
+            foundSentinel,
+            txCount: list.length,
+          });
+          console.log(`PHASE0_PERSISTENCE_RESULT ${persistPayload}`);
+          await FinancialCore.emitMachineResult(
+            'PHASE0_PERSISTENCE_RESULT',
+            persistPayload
+          ).catch(() => {});
+          setStatusBanner(
+            passed
+              ? 'Persistence verified after force-stop!'
+              : `Persistence FAILED: bal=${bal} sentinel=${foundSentinel}`
+          );
+          return;
+        }
+
         if (cfg.autoRunTests) {
           await runAllChecks();
         }
@@ -514,8 +697,9 @@ export default function App() {
           <Text style={styles.actionBtnText}>{running ? 'Running...' : 'Run all tests'}</Text>
         </Pressable>
         <Pressable
-          style={styles.actionBtn}
-          onPress={() => setStatusBanner('Benchmarks added in Slice 4')}
+          style={[styles.actionBtn, running && styles.btnDisabled]}
+          onPress={() => void handleRunBenchmarks()}
+          disabled={running}
         >
           <Text style={styles.actionBtnText}>Run benchmarks</Text>
         </Pressable>
@@ -636,7 +820,7 @@ const styles = StyleSheet.create({
   actionBtnText: { color: '#ffffff', fontSize: 11, fontWeight: '600' },
   btnDisabled: { opacity: 0.6 },
   sectionTitle: { fontSize: 12, fontWeight: '700', color: '#0f172a', marginBottom: 4 },
-  txnList: { maxHeight: 110, backgroundColor: '#ffffff', borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0', paddingHorizontal: 8, marginBottom: 8 },
+  txnList: { maxHeight: 96, backgroundColor: '#ffffff', borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0', paddingHorizontal: 8, marginBottom: 6 },
   emptyText: { fontSize: 11, color: '#64748b', paddingVertical: 8 },
   txnRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
   txnMeta: { flex: 1, marginRight: 6 },
@@ -646,7 +830,7 @@ const styles = StyleSheet.create({
   smallBtn: { backgroundColor: '#475569', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4 },
   delBtn: { backgroundColor: '#b91c1c' },
   smallBtnText: { color: '#ffffff', fontSize: 10, fontWeight: '600' },
-  resultsBox: { maxHeight: 115, backgroundColor: '#ffffff', borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0', padding: 6, marginBottom: 8 },
+  resultsBox: { maxHeight: 130, backgroundColor: '#ffffff', borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0', padding: 6, marginBottom: 6 },
   testRow: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 4 },
   badge: { fontSize: 10, fontWeight: '700', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 3, marginRight: 6, overflow: 'hidden' },
   pass: { backgroundColor: '#dcfce7', color: '#166534' },

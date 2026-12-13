@@ -410,3 +410,118 @@ pub fn reset_all_conn(conn: &mut Connection) -> Result<(), FinancialError> {
     );
     Ok(())
 }
+
+pub fn get_audit_count_conn(conn: &Connection) -> Result<i64, FinancialError> {
+    let count: i64 = conn.query_row("SELECT count(*) FROM audit_log", [], |r| r.get(0))?;
+    Ok(count)
+}
+
+/// Multi-step write (insert txn + update account balance + insert audit row) inside one
+/// SQLite transaction that aborts at `fail_after_step` to prove complete rollback.
+pub fn debug_add_transaction_force_fail_conn(
+    conn: &mut Connection,
+    amount_paise: i64,
+    description: &str,
+    fail_after_step: u32,
+) -> Result<(), FinancialError> {
+    validate_amount_and_desc(amount_paise, description)?;
+    let now = now_millis() as i64;
+    let id = Uuid::new_v4().to_string();
+    let idemp = format!("force-fail-{id}");
+    let desc_trimmed = description.trim().to_string();
+
+    tracing::debug!(
+        fn_target = "financial_core::debug_add_transaction_force_fail",
+        event_kind = "STEP",
+        step = "BEGIN TRANSACTION",
+        fail_after_step = fail_after_step
+    );
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    if fail_after_step == 0 {
+        tracing::warn!(
+            fn_target = "financial_core::debug_add_transaction_force_fail",
+            event_kind = "STEP",
+            step = "ROLLBACK",
+            abort_at = 0
+        );
+        return Err(FinancialError::SimulatedFailure {
+            step: 0,
+            reason: "forced abort before step 1".to_string(),
+        });
+    }
+
+    let current_balance = compute_balance_from_rows(&tx)?;
+    let new_balance = current_balance.checked_add(amount_paise).ok_or_else(|| {
+        FinancialError::Overflow(format!(
+            "balance overflow: {current_balance} + {amount_paise}"
+        ))
+    })?;
+
+    tx.execute(
+        "INSERT INTO transactions
+         (id, amount_paise, description, idempotency_key, created_at_ms, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, amount_paise, desc_trimmed, idemp, now, now],
+    )?;
+    tracing::debug!(
+        fn_target = "financial_core::debug_add_transaction_force_fail",
+        event_kind = "STEP",
+        step = "STEP 1 INSERT transactions ok"
+    );
+    if fail_after_step == 1 {
+        tracing::warn!(
+            fn_target = "financial_core::debug_add_transaction_force_fail",
+            event_kind = "STEP",
+            step = "ROLLBACK",
+            abort_at = 1
+        );
+        return Err(FinancialError::SimulatedFailure {
+            step: 1,
+            reason: "forced abort after step 1 (insert txn)".to_string(),
+        });
+    }
+
+    tx.execute(
+        "UPDATE account_state SET cached_balance_paise = ?1, updated_at_ms = ?2 WHERE id = 1",
+        params![new_balance, now],
+    )?;
+    tracing::debug!(
+        fn_target = "financial_core::debug_add_transaction_force_fail",
+        event_kind = "STEP",
+        step = "STEP 2 UPDATE account_state ok"
+    );
+    if fail_after_step == 2 {
+        tracing::warn!(
+            fn_target = "financial_core::debug_add_transaction_force_fail",
+            event_kind = "STEP",
+            step = "ROLLBACK",
+            abort_at = 2
+        );
+        return Err(FinancialError::SimulatedFailure {
+            step: 2,
+            reason: "forced abort after step 2 (update balance)".to_string(),
+        });
+    }
+
+    tx.execute(
+        "INSERT INTO audit_log (action, tx_id, delta_paise, created_at_ms)
+         VALUES ('FORCE_FAIL_TEST', ?1, ?2, ?3)",
+        params![id, amount_paise, now],
+    )?;
+    tracing::debug!(
+        fn_target = "financial_core::debug_add_transaction_force_fail",
+        event_kind = "STEP",
+        step = "STEP 3 INSERT audit_log ok"
+    );
+    tracing::warn!(
+        fn_target = "financial_core::debug_add_transaction_force_fail",
+        event_kind = "STEP",
+        step = "ROLLBACK",
+        abort_at = fail_after_step
+    );
+    Err(FinancialError::SimulatedFailure {
+        step: fail_after_step,
+        reason: "forced abort after step 3 (audit row) before commit".to_string(),
+    })
+}

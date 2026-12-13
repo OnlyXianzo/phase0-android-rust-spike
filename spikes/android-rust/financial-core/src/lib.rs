@@ -1,12 +1,16 @@
+mod bench;
 mod db;
 mod error;
 mod logging;
+mod selftest;
 mod txn;
 
 use std::time::Instant;
 
+pub use bench::BenchResult;
 pub use error::FinancialError;
 pub use logging::{LogSink, init_logging, set_correlation_id};
+pub use selftest::TestResult;
 pub use txn::Transaction;
 
 use logging::FnTrace;
@@ -199,129 +203,64 @@ pub fn reset_all() -> Result<(), FinancialError> {
     trace.finish(res, "reset_to_100000")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use once_cell::sync::Lazy;
-    use parking_lot::Mutex;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+#[uniffi::export]
+pub fn get_audit_count() -> Result<i64, FinancialError> {
+    let trace = FnTrace::enter("financial_core::get_audit_count", "");
+    let mut lock = db::lock_db("financial_core::get_audit_count");
+    let state = match lock.state_mut() {
+        Ok(s) => s,
+        Err(e) => return trace.finish(Err(e), "err"),
+    };
+    let res = txn::get_audit_count_conn(&state.conn);
+    trace.finish(res, "audit_count")
+}
 
-    // Host tests share the singleton DB_STATE; serialize DB tests cleanly.
-    static TEST_SERIAL: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+#[uniffi::export]
+pub fn debug_add_transaction_force_fail(
+    amount_paise: i64,
+    description: String,
+    fail_after_step: u32,
+) -> Result<(), FinancialError> {
+    let trace = FnTrace::enter(
+        "financial_core::debug_add_transaction_force_fail",
+        &format!(
+            "amount_paise={amount_paise} desc_len={} fail_after_step={fail_after_step}",
+            description.chars().count()
+        ),
+    );
+    let mut lock = db::lock_db("financial_core::debug_add_transaction_force_fail");
+    let state = match lock.state_mut() {
+        Ok(s) => s,
+        Err(e) => return trace.finish(Err(e), "err"),
+    };
+    let res = txn::debug_add_transaction_force_fail_conn(
+        &mut state.conn,
+        amount_paise,
+        &description,
+        fail_after_step,
+    );
+    trace.finish(res, "force_fail")
+}
 
-    struct CountingSink(AtomicUsize);
-    impl LogSink for CountingSink {
-        fn on_log(&self, line: String) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            assert!(line.contains("[LAYER:RUST]"));
-        }
-    }
+#[uniffi::export]
+pub fn run_rust_self_tests() -> Result<Vec<TestResult>, FinancialError> {
+    let trace = FnTrace::enter("financial_core::run_rust_self_tests", "");
+    let res = selftest::run_rust_self_tests_impl();
+    let passed = res
+        .as_ref()
+        .map(|items| items.iter().filter(|i| i.passed).count())
+        .unwrap_or(0);
+    let total = res.as_ref().map(|items| items.len()).unwrap_or(0);
+    trace.finish(res, &format!("passed={passed}/{total}"))
+}
 
-    #[test]
-    fn sqlcipher_encrypts_header_and_rejects_wrong_key() {
-        let _guard = TEST_SERIAL.lock();
-        let sink = Arc::new(CountingSink(AtomicUsize::new(0)));
-        init_logging(sink.clone()).expect("init_logging");
-        set_correlation_id("host-test-1".to_string());
-
-        let db_path =
-            std::env::temp_dir().join(format!("phase0_cipher_test_{}.db", uuid::Uuid::new_v4()));
-        let path_str = db_path.to_string_lossy().to_string();
-
-        let key1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let key2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-
-        open_db(path_str.clone(), key1.to_string()).expect("open_db should succeed");
-        let check = verify_db_file_encrypted(path_str.clone()).expect("header check");
-        assert!(
-            check.is_encrypted,
-            "DB file header must NOT be plaintext SQLite"
-        );
-        assert_ne!(check.cipher_version, "unknown");
-        close_db().expect("close_db");
-
-        let err = open_db(path_str.clone(), key2.to_string()).expect_err("wrong key must fail");
-        assert!(
-            matches!(err, FinancialError::WrongKeyOrNotADatabase(_)),
-            "expected WrongKeyOrNotADatabase, got {err:?}"
-        );
-
-        open_db(path_str, key1.to_string()).expect("reopen with right key should succeed");
-        close_db().expect("close_db");
-
-        let _ = std::fs::remove_file(&db_path);
-        let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
-
-        assert!(
-            sink.0.load(Ordering::Relaxed) > 0,
-            "LogSink must receive Rust logs"
-        );
-    }
-
-    #[test]
-    fn crud_exact_math_idempotency_and_validation() {
-        let _guard = TEST_SERIAL.lock();
-        set_correlation_id("host-test-crud".to_string());
-
-        let db_path =
-            std::env::temp_dir().join(format!("phase0_crud_test_{}.db", uuid::Uuid::new_v4()));
-        let path_str = db_path.to_string_lossy().to_string();
-        let key1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-        open_db(path_str, key1.to_string()).expect("open_db");
-        assert_eq!(get_balance().expect("opening balance"), 100_000);
-
-        // Exact paise math: 1000.10 + 2000.20 + 0.01
-        let t1 = add_transaction(100_010, "Credit A".to_string(), "k1".to_string()).expect("t1");
-        let t2 = add_transaction(200_020, "Credit B".to_string(), "k2".to_string()).expect("t2");
-        let _t3 = add_transaction(1, "Credit C".to_string(), "k3".to_string()).expect("t3");
-        assert_eq!(get_balance().expect("sum"), 400_031);
-
-        // Duplicate idempotency_key returns original transaction and creates no extra row
-        let t1_dup =
-            add_transaction(999_999, "Duplicate".to_string(), "k1".to_string()).expect("dup");
-        assert_eq!(t1_dup.id, t1.id);
-        assert_eq!(t1_dup.amount_paise, 100_010);
-        assert_eq!(list_transactions().expect("list").len(), 3);
-        assert_eq!(get_balance().expect("unchanged after dup"), 400_031);
-
-        // Update & delete
-        let upd = update_transaction(t2.id.clone(), -50_000, "Debit B".to_string()).expect("upd");
-        assert_eq!(upd.amount_paise, -50_000);
-        assert_eq!(get_balance().expect("after update"), 150_011);
-
-        delete_transaction(t1.id).expect("del");
-        assert_eq!(get_balance().expect("after delete"), 50_001);
-
-        // Validation rejections
-        assert!(matches!(
-            add_transaction(0, "zero".to_string(), "kz".to_string()),
-            Err(FinancialError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            add_transaction(100, "   ".to_string(), "ke".to_string()),
-            Err(FinancialError::InvalidInput(_))
-        ));
-        let long_desc = "x".repeat(201);
-        assert!(matches!(
-            add_transaction(100, long_desc, "kl".to_string()),
-            Err(FinancialError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            add_transaction(i64::MAX, "overflow".to_string(), "ko".to_string()),
-            Err(FinancialError::Overflow(_))
-        ));
-
-        // Reset wipes rows and restores 100,000 paise
-        reset_all().expect("reset");
-        assert_eq!(get_balance().expect("reset balance"), 100_000);
-        assert!(list_transactions().expect("empty list").is_empty());
-
-        close_db().expect("close_db");
-        let _ = std::fs::remove_file(&db_path);
-        let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
-    }
+#[uniffi::export]
+pub fn run_benchmarks() -> Result<BenchResult, FinancialError> {
+    let trace = FnTrace::enter("financial_core::run_benchmarks", "ops=1000");
+    let res = bench::run_benchmarks_impl();
+    let summary = res
+        .as_ref()
+        .map(|b| format!("total_ms={} add_p50_us={}", b.total_bench_ms, b.add_p50_us))
+        .unwrap_or_else(|_| "err".to_string());
+    trace.finish(res, &summary)
 }
