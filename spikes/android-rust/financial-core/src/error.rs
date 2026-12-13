@@ -35,7 +35,8 @@ impl From<rusqlite::Error> for FinancialError {
                         "code={} ext={} msg={}",
                         sqlite_err.extended_code,
                         sqlite_err.code as i32,
-                        msg.as_deref().unwrap_or("file is encrypted or is not a database")
+                        msg.as_deref()
+                            .unwrap_or("file is encrypted or is not a database")
                     ));
                 }
                 FinancialError::Database(err.to_string())

@@ -111,10 +111,8 @@ mod tests {
         init_logging(sink.clone()).expect("init_logging");
         set_correlation_id("host-test-1".to_string());
 
-        let db_path = std::env::temp_dir().join(format!(
-            "phase0_cipher_test_{}.db",
-            uuid::Uuid::new_v4()
-        ));
+        let db_path =
+            std::env::temp_dir().join(format!("phase0_cipher_test_{}.db", uuid::Uuid::new_v4()));
         let path_str = db_path.to_string_lossy().to_string();
 
         let key1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -122,7 +120,10 @@ mod tests {
 
         open_db(path_str.clone(), key1.to_string()).expect("open_db should succeed");
         let check = verify_db_file_encrypted(path_str.clone()).expect("header check");
-        assert!(check.is_encrypted, "DB file header must NOT be plaintext SQLite");
+        assert!(
+            check.is_encrypted,
+            "DB file header must NOT be plaintext SQLite"
+        );
         assert_ne!(check.cipher_version, "unknown");
         close_db().expect("close_db");
 
@@ -141,6 +142,9 @@ mod tests {
         let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
 
-        assert!(sink.0.load(Ordering::Relaxed) > 0, "LogSink must receive Rust logs");
+        assert!(
+            sink.0.load(Ordering::Relaxed) > 0,
+            "LogSink must receive Rust logs"
+        );
     }
 }
