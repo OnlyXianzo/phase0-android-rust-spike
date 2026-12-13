@@ -1,0 +1,19 @@
+{
+  "ops_count": 1000,
+  "cold_open_sqlcipher_us": 242,
+  "cold_open_sqlite_plain_us": 373,
+  "sqlcipher_open_overhead_us": -131,
+  "add_p50_us": 199,
+  "add_p95_us": 4438,
+  "add_p99_us": 21045,
+  "list_p50_us": 676,
+  "list_p95_us": 6936,
+  "list_p99_us": 12790,
+  "balance_p50_us": 44,
+  "balance_p95_us": 93,
+  "balance_p99_us": 5098,
+  "total_bench_ms": 3539,
+  "pss_before_kb": 323942,
+  "pss_after_kb": 248137,
+  "pss_delta_kb": -75805
+}
