@@ -7,23 +7,42 @@ export type PingResponse = {
   abiList: string;
 };
 
-export type DbHeaderCheck = {
+export type KeystoreDbInfo = {
+  dbPath: string;
+  keyCreated: boolean;
+  keyAlias: string;
+  keyFingerprint: string;
+  wrappedFilePath: string;
   isEncrypted: boolean;
   magicHexPrefix: string;
   cipherVersion: string;
-  openDurationUs: number;
-  dbPath: string;
+  balancePaise: string;
 };
 
-export type KeyRejectionResult = {
-  wrongRejected: boolean;
-  wrongMsg: string;
-  emptyRejected: boolean;
-  emptyMsg: string;
+export type TransactionItem = {
+  id: string;
+  amountPaise: string;
+  description: string;
+  idempotencyKey: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+};
+
+export type KeyRejectionCheck = {
+  rejected: boolean;
+  errorType: string;
+  errorMessage: string;
+};
+
+export type DeleteKeyResult = {
+  fileDeleted: boolean;
+  aliasDeleted: boolean;
+  wrappedFilePath: string;
 };
 
 export type LaunchConfig = {
   autoRunTests: boolean;
+  verifyPersistence: boolean;
   logPath: string;
 };
 
@@ -34,15 +53,35 @@ export type FinancialCoreEvents = {
 declare class FinancialCoreNativeModule extends NativeModule<FinancialCoreEvents> {
   ping(message: string, corrId: string): Promise<PingResponse>;
   getCoreVersion(corrId: string): Promise<string>;
-  openDbWithHex(keyHex: string, corrId: string): Promise<string>;
+  initDbWithKeystore(corrId: string): Promise<KeystoreDbInfo>;
   closeDb(corrId: string): Promise<boolean>;
-  verifyDbEncrypted(corrId: string): Promise<DbHeaderCheck>;
-  testWrongAndMissingKey(validKeyHex: string, corrId: string): Promise<KeyRejectionResult>;
+  addTransaction(
+    amountPaiseStr: string,
+    description: string,
+    idempotencyKey: string,
+    corrId: string
+  ): Promise<TransactionItem>;
+  updateTransaction(
+    id: string,
+    amountPaiseStr: string,
+    description: string,
+    corrId: string
+  ): Promise<TransactionItem>;
+  deleteTransaction(id: string, corrId: string): Promise<boolean>;
+  listTransactions(corrId: string): Promise<TransactionItem[]>;
+  getBalance(corrId: string): Promise<string>;
+  resetAll(corrId: string): Promise<string>;
+  openWithWrongKey(corrId: string): Promise<KeyRejectionCheck>;
+  openWithoutKey(corrId: string): Promise<KeyRejectionCheck>;
+  deleteStoredKeyForTest(corrId: string): Promise<DeleteKeyResult>;
+  hasStoredKey(): Promise<boolean>;
+  getProcessPssKb(): Promise<number>;
+  copyToClipboard(text: string, corrId: string): Promise<number>;
   getLaunchConfig(): Promise<LaunchConfig>;
   getRecentLogs(): Promise<string[]>;
   clearLogs(): Promise<boolean>;
   appendClientLog(formattedLine: string): Promise<boolean>;
-  emitMachineResult(jsonPayload: string): Promise<boolean>;
+  emitMachineResult(tagPrefix: string, jsonPayload: string): Promise<boolean>;
 }
 
 export default requireNativeModule<FinancialCoreNativeModule>('FinancialCore');

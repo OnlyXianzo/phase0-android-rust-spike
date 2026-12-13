@@ -1,8 +1,10 @@
 export { default } from './FinancialCoreModule';
 export type {
-  DbHeaderCheck,
+  DeleteKeyResult,
   FinancialCoreEvents,
-  KeyRejectionResult,
+  KeyRejectionCheck,
+  KeystoreDbInfo,
   LaunchConfig,
   PingResponse,
+  TransactionItem,
 } from './FinancialCoreModule';

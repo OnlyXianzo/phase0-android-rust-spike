@@ -1,7 +1,11 @@
 package expo.modules.financialcore
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Debug
 import android.util.Log
 import com.sun.jna.Native
 import expo.modules.kotlin.exception.CodedException
@@ -9,21 +13,28 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import uniffi.financial_core.FinancialException
 import uniffi.financial_core.LogSink
+import uniffi.financial_core.Transaction
+import uniffi.financial_core.addTransaction as rustAddTransaction
 import uniffi.financial_core.closeDb as rustCloseDb
+import uniffi.financial_core.deleteTransaction as rustDeleteTransaction
+import uniffi.financial_core.getBalance as rustGetBalance
 import uniffi.financial_core.getCoreVersion as rustGetCoreVersion
 import uniffi.financial_core.initLogging as rustInitLogging
+import uniffi.financial_core.listTransactions as rustListTransactions
 import uniffi.financial_core.openDb as rustOpenDb
 import uniffi.financial_core.ping as rustPing
+import uniffi.financial_core.resetAll as rustResetAll
 import uniffi.financial_core.setCorrelationId as rustSetCorrelationId
+import uniffi.financial_core.updateTransaction as rustUpdateTransaction
 import uniffi.financial_core.verifyDbFileEncrypted as rustVerifyDbEncrypted
 import java.io.File
 import java.io.FileOutputStream
-import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 private const val LOG_TAG = "FinCore"
 private const val LOG_MAX_BYTES = 5L * 1024L * 1024L
-private const val MAX_RECENT_LOGS = 600
+private const val MAX_RECENT_LOGS = 800
+private const val MAX_CLIPBOARD_BYTES = 400 * 1024
 private const val DB_FILENAME = "phase0_financial.db"
 
 class FinancialCoreModule : Module() {
@@ -45,16 +56,14 @@ class FinancialCoreModule : Module() {
     }
   }
 
-  private fun dbFile(): File {
-    val ctx = appContext.reactContext
+  private fun requireContext(): Context {
+    return appContext.reactContext
       ?: throw CodedException("ERR_NO_CONTEXT", "ReactContext unavailable", null)
-    return File(ctx.noBackupFilesDir, DB_FILENAME)
   }
 
-  private fun sha256Prefix(input: String): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-    return digest.take(6).joinToString("") { "%02x".format(it) }
-  }
+  private fun dbFile(): File = File(requireContext().noBackupFilesDir, DB_FILENAME)
+
+  private fun keystoreManager(): KeystoreManager = KeystoreManager(requireContext())
 
   private fun formatLog(
     level: String,
@@ -87,7 +96,7 @@ class FinancialCoreModule : Module() {
         try {
           sendEvent("onLog", mapOf("line" to line))
         } catch (_: Throwable) {
-          // Ignore if JS catalyst instance is not yet attached
+          // Ignore if JS listener is not attached yet
         }
       }
     }
@@ -154,15 +163,54 @@ class FinancialCoreModule : Module() {
     }
   }
 
-  private fun parseAutoRunTests(intent: Intent?): Boolean {
+  private fun parsePaise(paiseStr: String): Long {
+    return paiseStr.trim().toLongOrNull()
+      ?: throw CodedException("ERR_INVALID_INPUT", "Invalid integer paise string: $paiseStr", null)
+  }
+
+  private fun txnToMap(tx: Transaction): Map<String, Any> = mapOf(
+    "id" to tx.id,
+    "amountPaise" to tx.amountPaise.toString(),
+    "description" to tx.description,
+    "idempotencyKey" to tx.idempotencyKey,
+    "createdAtMs" to tx.createdAtMs,
+    "updatedAtMs" to tx.updatedAtMs
+  )
+
+  private fun parseExtraBool(intent: Intent?, key: String): Boolean {
     val extras = intent?.extras ?: return false
-    if (!extras.containsKey("AUTO_RUN_TESTS")) return false
-    val raw = @Suppress("DEPRECATION") extras.get("AUTO_RUN_TESTS")
+    if (!extras.containsKey(key)) return false
+    val raw = @Suppress("DEPRECATION") extras.get(key)
     return when (raw) {
       is Boolean -> raw
       is String -> raw.equals("true", ignoreCase = true) || raw == "1"
       is Int -> raw != 0
       else -> false
+    }
+  }
+
+  private fun openDbViaKeystoreInternal(corrId: String, fnName: String): Map<String, Any> {
+    val path = dbFile().absolutePath
+    val km = keystoreManager()
+    return km.withDbKeyHex(
+      logStep = { msg -> logKt("DEBUG", corrId, fnName, "STEP", msg) }
+    ) { keyHex, meta ->
+      withCorrId(corrId) {
+        rustOpenDb(path, keyHex)
+        val header = rustVerifyDbEncrypted(path)
+        val balance = rustGetBalance()
+        mapOf(
+          "dbPath" to path,
+          "keyCreated" to meta.keyCreated,
+          "keyAlias" to meta.keyAlias,
+          "keyFingerprint" to meta.keyFingerprint,
+          "wrappedFilePath" to meta.wrappedFilePath,
+          "isEncrypted" to header.isEncrypted,
+          "magicHexPrefix" to header.magicHexPrefix,
+          "cipherVersion" to header.cipherVersion,
+          "balancePaise" to balance.toString()
+        )
+      }
     }
   }
 
@@ -186,14 +234,20 @@ class FinancialCoreModule : Module() {
 
     OnNewIntent { intent ->
       latestIntent = intent
-      val autoRun = parseAutoRunTests(intent)
-      logKt("INFO", "sys", "OnNewIntent", "STEP", "action=${intent.action} autoRunTests=$autoRun")
+      val autoRun = parseExtraBool(intent, "AUTO_RUN_TESTS")
+      val verifyPersist = parseExtraBool(intent, "VERIFY_PERSISTENCE")
+      logKt(
+        "INFO",
+        "sys",
+        "OnNewIntent",
+        "STEP",
+        "action=${intent.action} autoRunTests=$autoRun verifyPersistence=$verifyPersist"
+      )
     }
 
     AsyncFunction("ping") { message: String, corrId: String ->
       val startNs = System.nanoTime()
-      val thread = Thread.currentThread().name
-      logKt("DEBUG", corrId, "ping", "ENTER", "msgLen=${message.length} thread=$thread")
+      logKt("DEBUG", corrId, "ping", "ENTER", "msgLen=${message.length} thread=${Thread.currentThread().name}")
       try {
         val reply = withCorrId(corrId) { rustPing(message) }
         val durUs = (System.nanoTime() - startNs) / 1000L
@@ -214,17 +268,12 @@ class FinancialCoreModule : Module() {
         val durUs = (System.nanoTime() - startNs) / 1000L
         logKt("ERROR", corrId, "ping", "ERROR", "rustError=${e.message} duration_us=$durUs")
         throw CodedException("ERR_RUST", e.message ?: "Rust error", e)
-      } catch (t: Throwable) {
-        val durUs = (System.nanoTime() - startNs) / 1000L
-        logKt("ERROR", corrId, "ping", "ERROR", "throwable=${t::class.java.simpleName}:${t.message} duration_us=$durUs")
-        throw CodedException("ERR_NATIVE", t.message ?: "Native error", t)
       }
     }
 
     AsyncFunction("getCoreVersion") { corrId: String ->
       val startNs = System.nanoTime()
-      val thread = Thread.currentThread().name
-      logKt("DEBUG", corrId, "getCoreVersion", "ENTER", "thread=$thread")
+      logKt("DEBUG", corrId, "getCoreVersion", "ENTER", "thread=${Thread.currentThread().name}")
       try {
         val version = withCorrId(corrId) { rustGetCoreVersion() }
         val durUs = (System.nanoTime() - startNs) / 1000L
@@ -237,26 +286,30 @@ class FinancialCoreModule : Module() {
       }
     }
 
-    AsyncFunction("openDbWithHex") { keyHex: String, corrId: String ->
+    AsyncFunction("initDbWithKeystore") { corrId: String ->
       val startNs = System.nanoTime()
-      val path = dbFile().absolutePath
-      val thread = Thread.currentThread().name
       logKt(
         "DEBUG",
         corrId,
-        "openDbWithHex",
+        "initDbWithKeystore",
         "ENTER",
-        "path=$path key_len=${keyHex.length} key_fp=${sha256Prefix(keyHex)} thread=$thread"
+        "path=${dbFile().absolutePath} thread=${Thread.currentThread().name}"
       )
       try {
-        withCorrId(corrId) { rustOpenDb(path, keyHex) }
+        val res = openDbViaKeystoreInternal(corrId, "initDbWithKeystore")
         val durUs = (System.nanoTime() - startNs) / 1000L
-        logKt("DEBUG", corrId, "openDbWithHex", "EXIT", "path=$path duration_us=$durUs")
-        return@AsyncFunction path
-      } catch (e: FinancialException) {
+        logKt(
+          "DEBUG",
+          corrId,
+          "initDbWithKeystore",
+          "EXIT",
+          "keyCreated=${res["keyCreated"]} keyFp=${res["keyFingerprint"]} encrypted=${res["isEncrypted"]} duration_us=$durUs"
+        )
+        return@AsyncFunction res
+      } catch (t: Throwable) {
         val durUs = (System.nanoTime() - startNs) / 1000L
-        logKt("ERROR", corrId, "openDbWithHex", "ERROR", "rustError=${e.message} duration_us=$durUs")
-        throw CodedException("ERR_RUST", e.message ?: "open_db failed", e)
+        logKt("ERROR", corrId, "initDbWithKeystore", "ERROR", "error=${t.message} duration_us=$durUs")
+        throw CodedException("ERR_KEYSTORE_OR_DB", t.message ?: "initDbWithKeystore failed", t)
       }
     }
 
@@ -275,88 +328,241 @@ class FinancialCoreModule : Module() {
       }
     }
 
-    AsyncFunction("verifyDbEncrypted") { corrId: String ->
+    AsyncFunction("addTransaction") { amountPaiseStr: String, description: String, idempotencyKey: String, corrId: String ->
       val startNs = System.nanoTime()
-      val path = dbFile().absolutePath
-      logKt("DEBUG", corrId, "verifyDbEncrypted", "ENTER", "path=$path")
+      val amountPaise = parsePaise(amountPaiseStr)
+      logKt(
+        "DEBUG",
+        corrId,
+        "addTransaction",
+        "ENTER",
+        "amountPaise=$amountPaise descLen=${description.length} idemp=$idempotencyKey thread=${Thread.currentThread().name}"
+      )
       try {
-        val check = withCorrId(corrId) { rustVerifyDbEncrypted(path) }
+        val tx = withCorrId(corrId) { rustAddTransaction(amountPaise, description, idempotencyKey) }
         val durUs = (System.nanoTime() - startNs) / 1000L
-        logKt(
-          "DEBUG",
-          corrId,
-          "verifyDbEncrypted",
-          "EXIT",
-          "isEncrypted=${check.isEncrypted} magic=${check.magicHexPrefix} cipher=${check.cipherVersion} duration_us=$durUs"
-        )
-        return@AsyncFunction mapOf(
-          "isEncrypted" to check.isEncrypted,
-          "magicHexPrefix" to check.magicHexPrefix,
-          "cipherVersion" to check.cipherVersion,
-          "openDurationUs" to check.openDurationUs.toLong(),
-          "dbPath" to path
-        )
+        logKt("DEBUG", corrId, "addTransaction", "EXIT", "txId=${tx.id} duration_us=$durUs")
+        return@AsyncFunction txnToMap(tx)
       } catch (e: FinancialException) {
         val durUs = (System.nanoTime() - startNs) / 1000L
-        logKt("ERROR", corrId, "verifyDbEncrypted", "ERROR", "rustError=${e.message} duration_us=$durUs")
-        throw CodedException("ERR_RUST", e.message ?: "verify_db_file_encrypted failed", e)
+        logKt("ERROR", corrId, "addTransaction", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "addTransaction failed", e)
       }
     }
 
-    AsyncFunction("testWrongAndMissingKey") { validKeyHex: String, corrId: String ->
+    AsyncFunction("updateTransaction") { id: String, amountPaiseStr: String, description: String, corrId: String ->
+      val startNs = System.nanoTime()
+      val amountPaise = parsePaise(amountPaiseStr)
+      logKt(
+        "DEBUG",
+        corrId,
+        "updateTransaction",
+        "ENTER",
+        "id=$id amountPaise=$amountPaise descLen=${description.length} thread=${Thread.currentThread().name}"
+      )
+      try {
+        val tx = withCorrId(corrId) { rustUpdateTransaction(id, amountPaise, description) }
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("DEBUG", corrId, "updateTransaction", "EXIT", "txId=${tx.id} duration_us=$durUs")
+        return@AsyncFunction txnToMap(tx)
+      } catch (e: FinancialException) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "updateTransaction", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "updateTransaction failed", e)
+      }
+    }
+
+    AsyncFunction("deleteTransaction") { id: String, corrId: String ->
+      val startNs = System.nanoTime()
+      logKt("DEBUG", corrId, "deleteTransaction", "ENTER", "id=$id thread=${Thread.currentThread().name}")
+      try {
+        withCorrId(corrId) { rustDeleteTransaction(id) }
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("DEBUG", corrId, "deleteTransaction", "EXIT", "id=$id duration_us=$durUs")
+        return@AsyncFunction true
+      } catch (e: FinancialException) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "deleteTransaction", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "deleteTransaction failed", e)
+      }
+    }
+
+    AsyncFunction("listTransactions") { corrId: String ->
+      val startNs = System.nanoTime()
+      logKt("DEBUG", corrId, "listTransactions", "ENTER", "thread=${Thread.currentThread().name}")
+      try {
+        val list = withCorrId(corrId) { rustListTransactions() }
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("DEBUG", corrId, "listTransactions", "EXIT", "count=${list.size} duration_us=$durUs")
+        return@AsyncFunction list.map { txnToMap(it) }
+      } catch (e: FinancialException) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "listTransactions", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "listTransactions failed", e)
+      }
+    }
+
+    AsyncFunction("getBalance") { corrId: String ->
+      val startNs = System.nanoTime()
+      logKt("DEBUG", corrId, "getBalance", "ENTER", "thread=${Thread.currentThread().name}")
+      try {
+        val bal = withCorrId(corrId) { rustGetBalance() }
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("DEBUG", corrId, "getBalance", "EXIT", "balancePaise=$bal duration_us=$durUs")
+        return@AsyncFunction bal.toString()
+      } catch (e: FinancialException) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "getBalance", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "getBalance failed", e)
+      }
+    }
+
+    AsyncFunction("resetAll") { corrId: String ->
+      val startNs = System.nanoTime()
+      logKt("DEBUG", corrId, "resetAll", "ENTER", "thread=${Thread.currentThread().name}")
+      try {
+        val bal = withCorrId(corrId) {
+          rustResetAll()
+          rustGetBalance()
+        }
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("DEBUG", corrId, "resetAll", "EXIT", "balancePaise=$bal duration_us=$durUs")
+        return@AsyncFunction bal.toString()
+      } catch (e: FinancialException) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "resetAll", "ERROR", "rustError=${e.message} duration_us=$durUs")
+        throw CodedException("ERR_RUST", e.message ?: "resetAll failed", e)
+      }
+    }
+
+    AsyncFunction("openWithWrongKey") { corrId: String ->
       val startNs = System.nanoTime()
       val path = dbFile().absolutePath
-      logKt("DEBUG", corrId, "testWrongAndMissingKey", "ENTER", "path=$path")
+      logKt("DEBUG", corrId, "openWithWrongKey", "ENTER", "path=$path")
+      var rejected = false
+      var errorType = ""
+      var errorMessage = ""
       try {
+        if (!dbFile().exists()) {
+          openDbViaKeystoreInternal(corrId, "openWithWrongKey")
+        }
         withCorrId(corrId) { rustCloseDb() }
-        var wrongRejected = false
-        var wrongMsg = ""
         try {
-          val wrongKey = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          val wrongKey = "ff".repeat(32)
           withCorrId(corrId) { rustOpenDb(path, wrongKey) }
         } catch (e: FinancialException.WrongKeyOrNotADatabase) {
-          wrongRejected = true
-          wrongMsg = e.message ?: "WrongKeyOrNotADatabase"
+          rejected = true
+          errorType = "WrongKeyOrNotADatabase"
+          errorMessage = e.message ?: ""
+        } finally {
+          openDbViaKeystoreInternal(corrId, "openWithWrongKey_restore")
         }
-        var emptyRejected = false
-        var emptyMsg = ""
-        try {
-          withCorrId(corrId) { rustOpenDb(path, "") }
-        } catch (e: FinancialException.InvalidInput) {
-          emptyRejected = true
-          emptyMsg = e.message ?: "InvalidInput"
-        }
-        // Re-open with valid key before returning
-        withCorrId(corrId) { rustOpenDb(path, validKeyHex) }
         val durUs = (System.nanoTime() - startNs) / 1000L
-        logKt(
-          "DEBUG",
-          corrId,
-          "testWrongAndMissingKey",
-          "EXIT",
-          "wrongRejected=$wrongRejected emptyRejected=$emptyRejected duration_us=$durUs"
-        )
+        logKt("DEBUG", corrId, "openWithWrongKey", "EXIT", "rejected=$rejected errorType=$errorType duration_us=$durUs")
         return@AsyncFunction mapOf(
-          "wrongRejected" to wrongRejected,
-          "wrongMsg" to wrongMsg,
-          "emptyRejected" to emptyRejected,
-          "emptyMsg" to emptyMsg
+          "rejected" to rejected,
+          "errorType" to errorType,
+          "errorMessage" to errorMessage
         )
       } catch (t: Throwable) {
         val durUs = (System.nanoTime() - startNs) / 1000L
-        logKt("ERROR", corrId, "testWrongAndMissingKey", "ERROR", "err=${t.message} duration_us=$durUs")
-        throw CodedException("ERR_NATIVE", t.message ?: "Key rejection test failed", t)
+        logKt("ERROR", corrId, "openWithWrongKey", "ERROR", "err=${t.message} duration_us=$durUs")
+        throw CodedException("ERR_TEST", t.message ?: "openWithWrongKey failed", t)
       }
+    }
+
+    AsyncFunction("openWithoutKey") { corrId: String ->
+      val startNs = System.nanoTime()
+      val path = dbFile().absolutePath
+      logKt("DEBUG", corrId, "openWithoutKey", "ENTER", "path=$path")
+      var rejected = false
+      var errorType = ""
+      var errorMessage = ""
+      try {
+        if (!dbFile().exists()) {
+          openDbViaKeystoreInternal(corrId, "openWithoutKey")
+        }
+        withCorrId(corrId) { rustCloseDb() }
+        try {
+          withCorrId(corrId) { rustOpenDb(path, "") }
+        } catch (e: FinancialException.InvalidInput) {
+          rejected = true
+          errorType = "InvalidInput"
+          errorMessage = e.message ?: ""
+        } finally {
+          openDbViaKeystoreInternal(corrId, "openWithoutKey_restore")
+        }
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("DEBUG", corrId, "openWithoutKey", "EXIT", "rejected=$rejected errorType=$errorType duration_us=$durUs")
+        return@AsyncFunction mapOf(
+          "rejected" to rejected,
+          "errorType" to errorType,
+          "errorMessage" to errorMessage
+        )
+      } catch (t: Throwable) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "openWithoutKey", "ERROR", "err=${t.message} duration_us=$durUs")
+        throw CodedException("ERR_TEST", t.message ?: "openWithoutKey failed", t)
+      }
+    }
+
+    AsyncFunction("deleteStoredKeyForTest") { corrId: String ->
+      val startNs = System.nanoTime()
+      logKt("DEBUG", corrId, "deleteStoredKeyForTest", "ENTER", "thread=${Thread.currentThread().name}")
+      try {
+        val res = keystoreManager().deleteStoredKey { msg ->
+          logKt("DEBUG", corrId, "deleteStoredKeyForTest", "STEP", msg)
+        }
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("DEBUG", corrId, "deleteStoredKeyForTest", "EXIT", "duration_us=$durUs")
+        return@AsyncFunction res
+      } catch (t: Throwable) {
+        val durUs = (System.nanoTime() - startNs) / 1000L
+        logKt("ERROR", corrId, "deleteStoredKeyForTest", "ERROR", "err=${t.message} duration_us=$durUs")
+        throw CodedException("ERR_TEST", t.message ?: "deleteStoredKeyForTest failed", t)
+      }
+    }
+
+    AsyncFunction("hasStoredKey") {
+      return@AsyncFunction keystoreManager().hasStoredKey()
+    }
+
+    AsyncFunction("getProcessPssKb") {
+      val info = Debug.MemoryInfo()
+      Debug.getMemoryInfo(info)
+      return@AsyncFunction info.totalPss
+    }
+
+    AsyncFunction("copyToClipboard") { text: String, corrId: String ->
+      logKt("DEBUG", corrId, "copyToClipboard", "ENTER", "bytes=${text.length}")
+      val ctx = requireContext()
+      val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+      val safeText = if (text.length > MAX_CLIPBOARD_BYTES) {
+        text.substring(text.length - MAX_CLIPBOARD_BYTES)
+      } else {
+        text
+      }
+      cm.setPrimaryClip(ClipData.newPlainText("Phase0 Logs", safeText))
+      logKt("DEBUG", corrId, "copyToClipboard", "EXIT", "copiedBytes=${safeText.length}")
+      return@AsyncFunction safeText.length
     }
 
     AsyncFunction("getLaunchConfig") {
       val intent = latestIntent ?: appContext.currentActivity?.intent
-      val autoRun = parseAutoRunTests(intent)
+      val autoRun = parseExtraBool(intent, "AUTO_RUN_TESTS")
+      val verifyPersist = parseExtraBool(intent, "VERIFY_PERSISTENCE")
       val ctx = appContext.reactContext
       val logPath = ctx?.let { File(it.filesDir, "logs/phase0.log").absolutePath } ?: ""
-      logKt("INFO", "sys", "getLaunchConfig", "EXIT", "autoRunTests=$autoRun logPath=$logPath")
+      logKt(
+        "INFO",
+        "sys",
+        "getLaunchConfig",
+        "EXIT",
+        "autoRunTests=$autoRun verifyPersistence=$verifyPersist logPath=$logPath"
+      )
       return@AsyncFunction mapOf(
         "autoRunTests" to autoRun,
+        "verifyPersistence" to verifyPersist,
         "logPath" to logPath
       )
     }
@@ -379,8 +585,8 @@ class FinancialCoreModule : Module() {
       return@AsyncFunction true
     }
 
-    AsyncFunction("emitMachineResult") { jsonPayload: String ->
-      val line = "PHASE0_RESULT $jsonPayload"
+    AsyncFunction("emitMachineResult") { tagPrefix: String, jsonPayload: String ->
+      val line = "$tagPrefix $jsonPayload"
       Log.i(LOG_TAG, line)
       synchronized(logLock) {
         writeLogFileLocked(line)
