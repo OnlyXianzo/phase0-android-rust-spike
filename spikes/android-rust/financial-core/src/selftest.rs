@@ -72,7 +72,9 @@ pub fn run_rust_self_tests_impl() -> Result<Vec<TestResult>, FinancialError> {
         let _t3 = add_transaction_conn(&mut conn, 1, "c", "m3")?;
         let sum1 = compute_balance_from_rows(&conn)?;
         if sum1 != 400_031 {
-            return Err(FinancialError::Internal(format!("expected 400031 got {sum1}")));
+            return Err(FinancialError::Internal(format!(
+                "expected 400031 got {sum1}"
+            )));
         }
 
         let upd = update_transaction_conn(&mut conn, &t2.id, -10_000, "b-upd")?;
@@ -87,7 +89,9 @@ pub fn run_rust_self_tests_impl() -> Result<Vec<TestResult>, FinancialError> {
         }
         let sum10 = compute_balance_from_rows(&conn)?;
         if sum10 != 100_100 {
-            return Err(FinancialError::Internal(format!("expected 100100 got {sum10}")));
+            return Err(FinancialError::Internal(format!(
+                "expected 100100 got {sum10}"
+            )));
         }
 
         let zero_err = add_transaction_conn(&mut conn, 0, "z", "kz");
@@ -99,7 +103,9 @@ pub fn run_rust_self_tests_impl() -> Result<Vec<TestResult>, FinancialError> {
             && matches!(long_err, Err(FinancialError::InvalidInput(_)))
             && matches!(ovf_err, Err(FinancialError::Overflow(_)));
         if !checks_ok {
-            return Err(FinancialError::Internal("validation/overflow check failed".to_string()));
+            return Err(FinancialError::Internal(
+                "validation/overflow check failed".to_string(),
+            ));
         }
         Ok(format!("sum1={sum1} sum10={sum10} validations=ok"))
     })();
@@ -155,7 +161,9 @@ pub fn run_rust_self_tests_impl() -> Result<Vec<TestResult>, FinancialError> {
                 )));
             }
         }
-        Ok(format!("steps=1,2,3 rolled_back bal={before_bal} rows={before_rows}"))
+        Ok(format!(
+            "steps=1,2,3 rolled_back bal={before_bal} rows={before_rows}"
+        ))
     })();
     out.push(TestResult {
         id: "rust_rollback_steps".to_string(),
@@ -224,21 +232,23 @@ pub fn run_rust_self_tests_impl() -> Result<Vec<TestResult>, FinancialError> {
     for t_idx in 0..4usize {
         let c = Arc::clone(&shared_conn);
         let thread_corr = format!("{parent_corr}-idemp-{t_idx}");
-        idemp_handles.push(thread::spawn(move || -> Result<Vec<String>, FinancialError> {
-            let _scope = CorrScope::enter(thread_corr);
-            let mut ids = Vec::with_capacity(5);
-            for _ in 0..5 {
-                let mut guard = c.lock();
-                let tx = add_transaction_conn(
-                    &mut guard,
-                    555,
-                    "idempotent-20x",
-                    "shared-idemp-key-20x",
-                )?;
-                ids.push(tx.id);
-            }
-            Ok(ids)
-        }));
+        idemp_handles.push(thread::spawn(
+            move || -> Result<Vec<String>, FinancialError> {
+                let _scope = CorrScope::enter(thread_corr);
+                let mut ids = Vec::with_capacity(5);
+                for _ in 0..5 {
+                    let mut guard = c.lock();
+                    let tx = add_transaction_conn(
+                        &mut guard,
+                        555,
+                        "idempotent-20x",
+                        "shared-idemp-key-20x",
+                    )?;
+                    ids.push(tx.id);
+                }
+                Ok(ids)
+            },
+        ));
     }
     let mut all_ids = Vec::new();
     let mut idemp_err: Option<String> = None;
@@ -255,15 +265,15 @@ pub fn run_rust_self_tests_impl() -> Result<Vec<TestResult>, FinancialError> {
         let rows = list_transactions_conn(&guard)?.len();
         let first_id = all_ids.first().cloned().unwrap_or_default();
         let same_id = !first_id.is_empty() && all_ids.iter().all(|id| id == &first_id);
-        let ok = idemp_err.is_none()
-            && all_ids.len() == 20
-            && same_id
-            && rows == 1
-            && bal == 100_555;
+        let ok =
+            idemp_err.is_none() && all_ids.len() == 20 && same_id && rows == 1 && bal == 100_555;
         let detail = if let Some(err) = idemp_err {
             err
         } else {
-            format!("calls={} rows={rows} same_id={same_id} bal={bal}", all_ids.len())
+            format!(
+                "calls={} rows={rows} same_id={same_id} bal={bal}",
+                all_ids.len()
+            )
         };
         (ok, detail)
     };

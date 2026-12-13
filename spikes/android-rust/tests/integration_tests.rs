@@ -39,7 +39,11 @@ fn full_exported_api_end_to_end() {
     set_correlation_id("it-e2e".to_string());
 
     assert_eq!(ping("hi".to_string()).expect("ping"), "pong:hi:rust-ok");
-    assert!(get_core_version().expect("version").contains("financial-core/0.1.0"));
+    assert!(
+        get_core_version()
+            .expect("version")
+            .contains("financial-core/0.1.0")
+    );
 
     let db_path = temp_db_path("e2e");
     let path_str = db_path.to_string_lossy().to_string();
