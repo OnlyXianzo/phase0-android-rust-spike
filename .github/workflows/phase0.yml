@@ -57,6 +57,7 @@ jobs:
 
       - name: Run cargo fmt, clippy, and host tests
         run: |
+          set -euo pipefail
           mkdir -p logs
           (
             cd spikes/android-rust/financial-core
@@ -121,6 +122,7 @@ jobs:
 
       - name: Build Android .so libraries
         run: |
+          set -euo pipefail
           mkdir -p logs
           chmod +x spikes/android-rust/scripts/*.sh
           ./spikes/android-rust/scripts/build-rust-android.sh 2>&1 | tee logs/rust-android-build.log
@@ -178,6 +180,7 @@ jobs:
 
       - name: Generate Kotlin bindings
         run: |
+          set -euo pipefail
           mkdir -p logs
           chmod +x spikes/android-rust/scripts/*.sh
           ./spikes/android-rust/scripts/gen-bindings.sh 2>&1 | tee logs/bindings-gen.log
@@ -264,6 +267,7 @@ jobs:
 
       - name: Install JS dependencies and typecheck
         run: |
+          set -euo pipefail
           mkdir -p logs
           (
             cd spikes/android-rust/app
@@ -278,6 +282,7 @@ jobs:
 
       - name: Expo prebuild and Gradle assembleRelease
         run: |
+          set -euo pipefail
           mkdir -p logs apk-out
           (
             cd spikes/android-rust/app

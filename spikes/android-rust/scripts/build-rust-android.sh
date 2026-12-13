@@ -25,9 +25,16 @@ cd "${RUST_DIR}"
 cargo ndk \
   -t arm64-v8a \
   -t x86_64 \
-  -p 24 \
+  --platform 24 \
   -o "${OUT_JNILIBS}" \
   build --release --lib
+
+for abi in arm64-v8a x86_64; do
+  if [ ! -f "${OUT_JNILIBS}/${abi}/libfinancial_core.so" ]; then
+    echo "ERROR: Missing expected ${OUT_JNILIBS}/${abi}/libfinancial_core.so" >&2
+    exit 1
+  fi
+done
 
 echo "Built shared libraries:"
 ls -lh "${OUT_JNILIBS}/arm64-v8a/libfinancial_core.so" "${OUT_JNILIBS}/x86_64/libfinancial_core.so"
