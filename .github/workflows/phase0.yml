@@ -286,7 +286,7 @@ jobs:
           mkdir -p logs apk-out
           (
             cd spikes/android-rust/app
-            npx expo prebuild --platform android --non-interactive
+            npx expo prebuild --platform android
             cd android
             chmod +x gradlew
             ./gradlew assembleRelease --no-daemon
