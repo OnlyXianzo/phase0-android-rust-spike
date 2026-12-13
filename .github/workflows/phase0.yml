@@ -1,0 +1,422 @@
+name: Phase 0 Android Rust Spike
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Pipeline stage to run ('all' runs full pipeline)"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - rust-host-test
+          - rust-android-build
+          - bindings-gen
+          - apk-build
+          - emulator-test
+      artifact_run_id:
+        description: "Optional upstream run ID when dispatching a single downstream stage"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-host-test:
+    name: "1. Rust Host Test"
+    runs-on: ubuntu-24.04
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'rust-host-test') }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo (host)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/android-rust/financial-core
+          key: host
+
+      - name: Install OpenSSL/SQLCipher build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential perl perl-modules libtext-template-perl
+
+      - name: Run cargo fmt, clippy, and host tests
+        run: |
+          mkdir -p logs
+          (
+            cd spikes/android-rust/financial-core
+            echo "=== rustc / cargo versions ==="
+            rustc --version
+            cargo --version
+            echo "=== cargo fmt --check ==="
+            cargo fmt --check
+            echo "=== cargo clippy ==="
+            cargo clippy --all-targets -- -D warnings
+            echo "=== cargo test ==="
+            cargo test -- --nocapture
+          ) 2>&1 | tee logs/rust-host-test.log
+
+      - name: Upload host test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-host-test-logs
+          path: logs/rust-host-test.log
+          if-no-files-found: ignore
+
+  rust-android-build:
+    name: "2. Rust Android Build"
+    runs-on: ubuntu-24.04
+    needs: [rust-host-test]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'rust-android-build') }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo (android)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/android-rust/financial-core
+          key: android
+
+      - name: Setup Android SDK licenses
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ""
+
+      - name: Install OpenSSL/SQLCipher build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential perl perl-modules libtext-template-perl
+
+      - name: Cache cargo-ndk 4.1.2
+        id: cache-cargo-ndk
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-ubuntu24-4.1.2
+
+      - name: Install cargo-ndk 4.1.2
+        if: steps.cache-cargo-ndk.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build Android .so libraries
+        run: |
+          mkdir -p logs
+          chmod +x spikes/android-rust/scripts/*.sh
+          ./spikes/android-rust/scripts/build-rust-android.sh 2>&1 | tee logs/rust-android-build.log
+
+      - name: Upload jniLibs artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-jnilibs
+          path: |
+            spikes/android-rust/native-module/android/src/main/jniLibs/arm64-v8a/libfinancial_core.so
+            spikes/android-rust/native-module/android/src/main/jniLibs/x86_64/libfinancial_core.so
+          if-no-files-found: error
+
+      - name: Upload rust-android-build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-android-build-logs
+          path: logs/rust-android-build.log
+          if-no-files-found: ignore
+
+  bindings-gen:
+    name: "3. UniFFI Kotlin Bindings"
+    runs-on: ubuntu-24.04
+    needs: [rust-android-build]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'bindings-gen') }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download jniLibs (current run)
+        if: inputs.artifact_run_id == ''
+        uses: actions/download-artifact@v8
+        with:
+          name: android-jnilibs
+          path: spikes/android-rust/native-module/android/src/main/jniLibs
+
+      - name: Download jniLibs (specified run)
+        if: inputs.artifact_run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: android-jnilibs
+          path: spikes/android-rust/native-module/android/src/main/jniLibs
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo (bindgen)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/android-rust/financial-core
+          key: bindgen
+
+      - name: Generate Kotlin bindings
+        run: |
+          mkdir -p logs
+          chmod +x spikes/android-rust/scripts/*.sh
+          ./spikes/android-rust/scripts/gen-bindings.sh 2>&1 | tee logs/bindings-gen.log
+
+      - name: Upload generated Kotlin bindings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: uniffi-kotlin-bindings
+          path: spikes/android-rust/native-module/android/src/main/java/uniffi/
+          if-no-files-found: error
+
+      - name: Upload bindings-gen logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bindings-gen-logs
+          path: logs/bindings-gen.log
+          if-no-files-found: ignore
+
+  apk-build:
+    name: "4. Expo Prebuild & APK Build"
+    runs-on: ubuntu-24.04
+    needs: [rust-android-build, bindings-gen]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'apk-build') }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download jniLibs (current run)
+        if: inputs.artifact_run_id == ''
+        uses: actions/download-artifact@v8
+        with:
+          name: android-jnilibs
+          path: spikes/android-rust/native-module/android/src/main/jniLibs
+
+      - name: Download jniLibs (specified run)
+        if: inputs.artifact_run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: android-jnilibs
+          path: spikes/android-rust/native-module/android/src/main/jniLibs
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download Kotlin bindings (current run)
+        if: inputs.artifact_run_id == ''
+        uses: actions/download-artifact@v8
+        with:
+          name: uniffi-kotlin-bindings
+          path: spikes/android-rust/native-module/android/src/main/java/uniffi
+
+      - name: Download Kotlin bindings (specified run)
+        if: inputs.artifact_run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: uniffi-kotlin-bindings
+          path: spikes/android-rust/native-module/android/src/main/java/uniffi
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Setup Android SDK licenses
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ""
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('spikes/android-rust/app/package.json', 'spikes/android-rust/app/package-lock.json', 'spikes/android-rust/native-module/package.json') }}
+          restore-keys: npm-${{ runner.os }}-
+
+      - name: Install JS dependencies and typecheck
+        run: |
+          mkdir -p logs
+          (
+            cd spikes/android-rust/app
+            if [ -f package-lock.json ]; then
+              npm ci --no-audit --no-fund
+            else
+              npm install --no-audit --no-fund
+            fi
+            npx tsc --noEmit
+            npx tsc --noEmit -p ../native-module/tsconfig.json
+          ) 2>&1 | tee logs/js-install-tsc.log
+
+      - name: Expo prebuild and Gradle assembleRelease
+        run: |
+          mkdir -p logs apk-out
+          (
+            cd spikes/android-rust/app
+            npx expo prebuild --platform android --non-interactive
+            cd android
+            chmod +x gradlew
+            ./gradlew assembleRelease --no-daemon
+          ) 2>&1 | tee logs/apk-build.log
+          cp spikes/android-rust/app/android/app/build/outputs/apk/release/app-release.apk apk-out/app-release.apk
+          cp spikes/android-rust/app/package-lock.json logs/package-lock.json || true
+          ls -lh apk-out/app-release.apk | tee -a logs/apk-build.log
+          stat -c "universal_bytes=%s" apk-out/app-release.apk | tee apk-out/apk-sizes.txt
+
+      - name: Upload Release APK
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-release-apk
+          path: |
+            apk-out/app-release.apk
+            apk-out/apk-sizes.txt
+          if-no-files-found: error
+
+      - name: Upload apk-build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-build-logs
+          path: logs/
+          if-no-files-found: ignore
+
+  emulator-test:
+    name: "5. Android Emulator Test (API 34)"
+    runs-on: ubuntu-24.04
+    needs: [apk-build]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (github.event_name != 'workflow_dispatch' || inputs.stage == 'all' || inputs.stage == 'emulator-test') }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download Release APK (current run)
+        if: inputs.artifact_run_id == ''
+        uses: actions/download-artifact@v8
+        with:
+          name: app-release-apk
+          path: apk-in
+
+      - name: Download Release APK (specified run)
+        if: inputs.artifact_run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: app-release-apk
+          path: apk-in
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enable KVM group permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run APK on Android Emulator API 34
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            mkdir -p emulator-out
+            chmod +x spikes/android-rust/scripts/*.sh
+
+            adb wait-for-device
+            adb install -r -t -g apk-in/app-release.apk
+
+            adb logcat -c
+            adb shell am start -n com.phase0.financialspike/.MainActivity --ez AUTO_RUN_TESTS true
+
+            RESULT_LINE=""
+            DEADLINE=$(( $(date +%s) + 600 ))
+            while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
+              if adb logcat -d -s FinCore:V ReactNativeJS:V > /tmp/lc.txt && grep -q 'PHASE0_RESULT ' /tmp/lc.txt; then
+                RESULT_LINE="$(grep -m1 'PHASE0_RESULT ' /tmp/lc.txt)"
+                break
+              fi
+              sleep 2
+            done
+
+            adb shell dumpsys meminfo com.phase0.financialspike > emulator-out/meminfo.txt || true
+            adb exec-out screencap -p > emulator-out/screen-initial.png || true
+            ./spikes/android-rust/scripts/collect-logs.sh com.phase0.financialspike emulator-out
+
+            if [ -z "${RESULT_LINE}" ]; then
+              echo "ERROR: Timed out waiting for PHASE0_RESULT in logcat" >&2
+              tail -n 120 emulator-out/logcat-full.txt >&2 || true
+              exit 1
+            fi
+
+            echo "Captured: ${RESULT_LINE}"
+            echo "${RESULT_LINE}" > emulator-out/phase0-result.txt
+
+            python3 - "${RESULT_LINE}" <<'PY'
+            import json, sys
+            line = sys.argv[1]
+            idx = line.find("PHASE0_RESULT ")
+            payload = json.loads(line[idx + len("PHASE0_RESULT "):])
+            print(json.dumps(payload, indent=2))
+            if payload.get("failed", 1) != 0:
+                sys.exit(f"On-device tests failed: {payload}")
+            if payload.get("passed", 0) < 1:
+                sys.exit(f"No passing tests recorded: {payload}")
+            PY
+
+      - name: Upload emulator artifacts and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator-test-artifacts
+          path: emulator-out/
+          if-no-files-found: ignore
+
+  summary:
+    name: "6. Pipeline Summary"
+    runs-on: ubuntu-24.04
+    needs: [rust-host-test, rust-android-build, bindings-gen, apk-build, emulator-test]
+    if: ${{ !cancelled() }}
+    steps:
+      - name: Write job summary
+        run: |
+          {
+            echo "## Phase 0 Pipeline Summary"
+            echo ""
+            echo "| Job | Result |"
+            echo "|---|---|"
+            echo "| 1. rust-host-test | ${{ needs.rust-host-test.result }} |"
+            echo "| 2. rust-android-build | ${{ needs.rust-android-build.result }} |"
+            echo "| 3. bindings-gen | ${{ needs.bindings-gen.result }} |"
+            echo "| 4. apk-build | ${{ needs.apk-build.result }} |"
+            echo "| 5. emulator-test | ${{ needs.emulator-test.result }} |"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,23 @@
+{
+  "name": "phase0-android-rust-app",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "expo": "58.1.3",
+    "expo-build-properties": "58.0.12",
+    "expo-status-bar": "58.0.6",
+    "financial-core-module": "file:../native-module",
+    "react": "19.3.0",
+    "react-native": "0.88.2"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "typescript": "6.0.3"
+  }
+}

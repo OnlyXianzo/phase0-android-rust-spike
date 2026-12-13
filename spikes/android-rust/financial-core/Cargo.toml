@@ -1,0 +1,22 @@
+[package]
+name = "financial-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+
+[lib]
+name = "financial_core"
+crate-type = ["cdylib", "lib"]
+
+[features]
+default = []
+cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[dependencies]
+thiserror = "=2.0.21"
+uniffi = "=0.33.0"

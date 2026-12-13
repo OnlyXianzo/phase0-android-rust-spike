@@ -1,0 +1,12 @@
+{
+  "name": "financial-core-module",
+  "version": "0.1.0",
+  "description": "Expo native module wrapping Rust financial-core via UniFFI",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  }
+}
