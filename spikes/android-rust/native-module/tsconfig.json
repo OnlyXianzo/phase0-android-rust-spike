@@ -2,10 +2,18 @@
   "compilerOptions": {
     "strict": true,
     "target": "ESNext",
-    "module": "ESNext",
+    "module": "preserve",
     "moduleResolution": "bundler",
+    "customConditions": ["react-native"],
     "jsx": "react-native",
-    "skipLibCheck": true
+    "noEmit": true,
+    "skipLibCheck": true,
+    "paths": {
+      "expo": ["../app/node_modules/expo"],
+      "expo/*": ["../app/node_modules/expo/*"],
+      "react": ["../app/node_modules/react"],
+      "react-native": ["../app/node_modules/react-native"]
+    }
   },
   "include": ["src"]
 }

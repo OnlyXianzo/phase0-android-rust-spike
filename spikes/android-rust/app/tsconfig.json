@@ -1,6 +1,11 @@
 {
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
-    "strict": true
+    "strict": true,
+    "paths": {
+      "expo": ["./node_modules/expo"],
+      "expo/*": ["./node_modules/expo/*"],
+      "financial-core-module": ["../native-module/src/index.ts"]
+    }
   }
 }
