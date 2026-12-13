@@ -239,9 +239,8 @@ pub fn update_transaction_conn(
     let current_balance = compute_balance_from_rows(&tx)?;
     let balance_i128 =
         i128::from(current_balance) - i128::from(existing.amount_paise) + i128::from(amount_paise);
-    let new_balance = i64::try_from(balance_i128).map_err(|_| {
-        FinancialError::Overflow(format!("balance overflow updating tx id={id}"))
-    })?;
+    let new_balance = i64::try_from(balance_i128)
+        .map_err(|_| FinancialError::Overflow(format!("balance overflow updating tx id={id}")))?;
     let delta_i128 = i128::from(amount_paise) - i128::from(existing.amount_paise);
     let delta = i64::try_from(delta_i128).unwrap_or(0);
 
@@ -313,9 +312,9 @@ pub fn delete_transaction_conn(conn: &mut Connection, id: &str) -> Result<(), Fi
         .ok_or_else(|| FinancialError::NotFound(format!("transaction id={id}")))?;
 
     let current_balance = compute_balance_from_rows(&tx)?;
-    let new_balance = current_balance.checked_sub(old_amount).ok_or_else(|| {
-        FinancialError::Overflow(format!("balance overflow deleting tx id={id}"))
-    })?;
+    let new_balance = current_balance
+        .checked_sub(old_amount)
+        .ok_or_else(|| FinancialError::Overflow(format!("balance overflow deleting tx id={id}")))?;
 
     tracing::debug!(
         fn_target = "financial_core::delete_transaction",
