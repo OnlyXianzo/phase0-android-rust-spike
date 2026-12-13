@@ -289,7 +289,8 @@ jobs:
             npx expo prebuild --platform android
             cd android
             chmod +x gradlew
-            ./gradlew assembleRelease --no-daemon
+            ls -la ~/.gradle ~/.gradle/init.d 2>/dev/null || true
+            ./gradlew assembleRelease --no-daemon --info --stacktrace
           ) 2>&1 | tee logs/apk-build.log
           cp spikes/android-rust/app/android/app/build/outputs/apk/release/app-release.apk apk-out/app-release.apk
           cp spikes/android-rust/app/package-lock.json logs/package-lock.json || true
