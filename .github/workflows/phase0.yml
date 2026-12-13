@@ -289,8 +289,7 @@ jobs:
             npx expo prebuild --platform android
             cd android
             chmod +x gradlew
-            ls -la ~/.gradle ~/.gradle/init.d 2>/dev/null || true
-            ./gradlew assembleRelease --no-daemon --info --stacktrace
+            ./gradlew assembleRelease --no-daemon --stacktrace
           ) 2>&1 | tee logs/apk-build.log
           cp spikes/android-rust/app/android/app/build/outputs/apk/release/app-release.apk apk-out/app-release.apk
           cp spikes/android-rust/app/package-lock.json logs/package-lock.json || true
@@ -354,50 +353,8 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           script: |
-            set -euo pipefail
-            mkdir -p emulator-out
             chmod +x spikes/android-rust/scripts/*.sh
-
-            adb wait-for-device
-            adb install -r -t -g apk-in/app-release.apk
-
-            adb logcat -c
-            adb shell am start -n com.phase0.financialspike/.MainActivity --ez AUTO_RUN_TESTS true
-
-            RESULT_LINE=""
-            DEADLINE=$(( $(date +%s) + 600 ))
-            while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-              if adb logcat -d -s FinCore:V ReactNativeJS:V > /tmp/lc.txt && grep -q 'PHASE0_RESULT ' /tmp/lc.txt; then
-                RESULT_LINE="$(grep -m1 'PHASE0_RESULT ' /tmp/lc.txt)"
-                break
-              fi
-              sleep 2
-            done
-
-            adb shell dumpsys meminfo com.phase0.financialspike > emulator-out/meminfo.txt || true
-            adb exec-out screencap -p > emulator-out/screen-initial.png || true
-            ./spikes/android-rust/scripts/collect-logs.sh com.phase0.financialspike emulator-out
-
-            if [ -z "${RESULT_LINE}" ]; then
-              echo "ERROR: Timed out waiting for PHASE0_RESULT in logcat" >&2
-              tail -n 120 emulator-out/logcat-full.txt >&2 || true
-              exit 1
-            fi
-
-            echo "Captured: ${RESULT_LINE}"
-            echo "${RESULT_LINE}" > emulator-out/phase0-result.txt
-
-            python3 - "${RESULT_LINE}" <<'PY'
-            import json, sys
-            line = sys.argv[1]
-            idx = line.find("PHASE0_RESULT ")
-            payload = json.loads(line[idx + len("PHASE0_RESULT "):])
-            print(json.dumps(payload, indent=2))
-            if payload.get("failed", 1) != 0:
-                sys.exit(f"On-device tests failed: {payload}")
-            if payload.get("passed", 0) < 1:
-                sys.exit(f"No passing tests recorded: {payload}")
-            PY
+            bash spikes/android-rust/scripts/run-emulator-tests.sh apk-in/app-release.apk
 
       - name: Upload emulator artifacts and logs
         if: always()
